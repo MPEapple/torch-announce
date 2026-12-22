@@ -1,21 +1,27 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"embed"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"io/fs"
 	"log"
 	"mime"
 	"net/http"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -32,10 +38,20 @@ type Server struct {
 	now        func() time.Time
 	maxFile    int64
 	maxStorage int64
+
+	abuse     *failLimiter
+	abuseOnce sync.Once
 }
 
 func main() {
 	dataDir := envOr("DATA_DIR", "data")
+
+	// 先抢目录锁再读数据：拦住"同一份数据被两个进程各写一份"的最坏情况。
+	unlock, err := lockDataDir(dataDir)
+	if err != nil {
+		log.Fatalf("无法锁定数据目录: %v", err)
+	}
+	defer unlock()
 
 	store, err := NewStore(filepath.Join(dataDir, "announcements.json"))
 	if err != nil {
@@ -60,6 +76,15 @@ func main() {
 		now:        time.Now,
 		maxFile:    int64(envInt("MAX_FILE_MB", 100)) << 20,
 		maxStorage: int64(envInt("MAX_STORE_MB", 2048)) << 20,
+		abuse:      newFailLimiter(maxAuthFails, authFailWindow),
+	}
+
+	// 上次被 kill -9 / OOM 杀掉时留下的半截文件不会有人再来收，
+	// 但会一直算在配额里，表现为"明明没传多少东西却超限"。
+	for _, dir := range []string{s.mediaDir, s.filesDir} {
+		if n := cleanStaleTemps(dir, time.Hour, s.now()); n > 0 {
+			log.Printf("清理了 %d 个残留临时文件（%s）", n, dir)
+		}
 	}
 
 	addr := envOr("ADDR", ":8080")
@@ -68,14 +93,32 @@ func main() {
 	// 设 30 秒会让大文件传到一半被静默掐断，所以这里放到 10 分钟。
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           s.routes(),
+		Handler:           s.logged(s.routes()),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Minute,
 		WriteTimeout:      10 * time.Minute,
 		IdleTimeout:       2 * time.Minute,
 	}
-	log.Printf("torch-announce 监听 %s，管理端 /admin/，公钥 %s", addr, signer.PublicKey())
-	log.Fatal(srv.ListenAndServe())
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		log.Printf("torch-announce 监听 %s，管理端 /admin/，公钥 %s", addr, signer.PublicKey())
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("监听失败: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	stop()
+	// 不能直接退：正在写的公告要落盘，正在传的附件断了用户得从头再来。
+	log.Printf("收到退出信号，最多等 30 秒让在途请求收尾")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("收尾超时，强制退出: %v", err)
+	}
 }
 
 func (s *Server) routes() http.Handler {
@@ -98,6 +141,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /admin/api/preview", s.guard(s.handlePreview))
 	mux.HandleFunc("POST /admin/api/media", s.guard(s.handleUpload))
 	mux.HandleFunc("POST /admin/api/files", s.guard(s.handleFileUpload))
+	mux.HandleFunc("GET /admin/api/orphans", s.guard(s.handleOrphans))
+	mux.HandleFunc("DELETE /admin/api/orphans", s.guard(s.handleOrphanCleanup))
 	mux.Handle("GET /admin/", adminPage())
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
@@ -146,6 +191,8 @@ func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePubkey(w http.ResponseWriter, _ *http.Request) {
+	// 公钥跟着进程走、永不变化，客户端每个版本内置一份，给足缓存让它少跑一趟。
+	w.Header().Set("Cache-Control", "public, max-age=86400")
 	writeJSON(w, http.StatusOK, map[string]string{
 		"alg": s.signer.Algorithm(),
 		"key": s.signer.PublicKey(),
@@ -153,12 +200,22 @@ func (s *Server) handlePubkey(w http.ResponseWriter, _ *http.Request) {
 }
 
 // guard 用 Bearer 令牌保护管理接口；比对前先比长度，避免明显的时间侧信道。
+// 猜错太多次的来源先关小黑屋，令牌再长也不给它慢慢试的机会。
 func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		ip := clientIP(r)
+		lim := s.limiter()
+		if lim.blocked(ip) {
+			w.Header().Set("Retry-After", strconv.Itoa(int(authFailWindow.Seconds())))
+			writeError(w, http.StatusTooManyRequests, "令牌错误次数过多，请稍后再试")
+			return
+		}
 		if !s.adminRequest(r) {
+			lim.fail(ip)
 			writeError(w, http.StatusUnauthorized, "令牌无效")
 			return
 		}
+		lim.clear(ip)
 		next(w, r)
 	}
 }
@@ -300,4 +357,61 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// statusRecorder 记下状态码和字节数，给访问日志用。
+// 实现了 ReaderFrom 和 Unwrap：否则 http.ServeFile 的 sendfile 快路径会被拦掉，
+// 大附件下载反而变慢；ResponseController 也要靠 Unwrap 才能拿到真正的 writer。
+type statusRecorder struct {
+	http.ResponseWriter
+	code  int
+	bytes int64
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	if r.code == 0 {
+		r.code = code
+	}
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	if r.code == 0 {
+		r.code = http.StatusOK
+	}
+	n, err := r.ResponseWriter.Write(b)
+	r.bytes += int64(n)
+	return n, err
+}
+
+func (r *statusRecorder) ReadFrom(src io.Reader) (int64, error) {
+	if r.code == 0 {
+		r.code = http.StatusOK
+	}
+	if rf, ok := r.ResponseWriter.(io.ReaderFrom); ok {
+		n, err := rf.ReadFrom(src)
+		r.bytes += n
+		return n, err
+	}
+	n, err := io.Copy(r.ResponseWriter, src)
+	r.bytes += n
+	return n, err
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
+// logged 打一行一条的访问日志。没有它，线上出问题只能靠猜：
+// 谁在 401、哪个接口 500、附件传了多久，全都没有痕迹。
+func (s *Server) logged(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w}
+		next.ServeHTTP(rec, r)
+		if rec.code == 0 {
+			rec.code = http.StatusOK
+		}
+		log.Printf("%s %s %s %d %dB %s",
+			clientIP(r), r.Method, r.URL.Path, rec.code, rec.bytes,
+			time.Since(start).Round(time.Millisecond))
+	})
 }

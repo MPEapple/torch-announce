@@ -94,6 +94,7 @@
     <div class="bar">
       <button class="primary" id="new">写公告</button>
       <button id="refresh">刷新</button>
+      <button id="orphans">清孤立文件</button>
       <span class="meta" id="count"></span>
     </div>
     <div id="list"></div>
@@ -199,6 +200,43 @@ function showLogin(msg) {
   $("panel").classList.add("hidden");
   $("login").classList.remove("hidden");
   $("login-msg").textContent = msg || "";
+}
+
+// 孤立文件：磁盘上有、任何公告都没引用。先报数，删要人确认一次。
+async function cleanOrphans() {
+  const btn = $("orphans");
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "扫描中…";
+  try {
+    const res = await fetch("/admin/api/orphans", { headers: { "Authorization": "Bearer " + token() } });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) { localStorage.removeItem(TOKEN_KEY); showLogin("令牌无效，请重新输入"); return; }
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    if (!data.count) {
+      btn.textContent = "没有孤立文件";
+      setTimeout(() => { btn.textContent = old; }, 2000);
+      return;
+    }
+    const mb = (data.bytes / 1048576).toFixed(1);
+    if (!confirm("有 " + data.count + " 个文件没有任何公告引用，共 " + mb + " MB。\n删除后不可撤销，继续？")) {
+      btn.textContent = old;
+      return;
+    }
+    const del = await fetch("/admin/api/orphans?confirm=1", {
+      method: "DELETE",
+      headers: { "Authorization": "Bearer " + token() },
+    });
+    const out = await del.json().catch(() => ({}));
+    if (!del.ok) throw new Error(out.error || ("HTTP " + del.status));
+    btn.textContent = "已删 " + out.deleted + " 个";
+    setTimeout(() => { btn.textContent = old; }, 2500);
+  } catch (e) {
+    btn.textContent = old;
+    alert("清理失败：" + e.message);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 async function load() {
@@ -485,6 +523,7 @@ async function uploadFile(file) {
     const at = ta.selectionStart == null ? ta.value.length : ta.selectionStart;
     ta.value = ta.value.slice(0, at) + insert + ta.value.slice(at);
     ta.focus();
+    ta.setSelectionRange(at + insert.length, at + insert.length);
     updatePreview();
     setTimeout(() => { msg.textContent = ""; }, 2000);
   } catch (e) {
@@ -524,6 +563,7 @@ $("save-token").onclick = () => {
 };
 $("new").onclick = () => openEditor(null);
 $("refresh").onclick = load;
+$("orphans").onclick = cleanOrphans;
 $("cancel").onclick = () => $("editor").close();
 $("submit").onclick = submit;
 $("form").onsubmit = (e) => { e.preventDefault(); submit(); };

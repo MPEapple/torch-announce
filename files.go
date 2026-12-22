@@ -51,10 +51,11 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 
 	// 已用量必须在落地临时文件之前取：临时文件就在同一个目录里，
 	// 建完再扫会把这次上传自己算进去，导致小配额永远传不进第一个文件。
-	used, err := dirSize(s.filesDir)
+	// 图片目录一起算：只盯附件会让图片变成绕过配额的旁路。
+	used, err := storageUsage(s.filesDir, s.mediaDir)
 	if err != nil {
 		// 扫不出来就不能拍成 0，否则配额形同虚设。宁可这次失败。
-		writeError(w, http.StatusInternalServerError, "统计附件用量失败")
+		writeError(w, http.StatusInternalServerError, "统计存储用量失败")
 		return
 	}
 
@@ -98,7 +99,7 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	if used+written > s.maxStorage {
 		os.Remove(tmpPath)
 		writeError(w, http.StatusInsufficientStorage,
-			fmt.Sprintf("附件仓库已用 %d MB，配额 %d MB", used>>20, s.maxStorage>>20))
+			fmt.Sprintf("存储已用 %d MB，配额 %d MB（附件与图片合并计算）", used>>20, s.maxStorage>>20))
 		return
 	}
 

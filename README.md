@@ -46,7 +46,7 @@ docker run -d --name announce -p 8080:8080 \
 | `BASE_URL` | 空 | 站点对外地址。设了之后上传接口返回绝对 URL，客户端不用自己拼 |
 | `TORCH_ANNOUNCE_TOKEN` | 自动生成 | 管理接口令牌 |
 | `MAX_FILE_MB` | `100` | 单个附件大小上限。按你的磁盘和带宽调 |
-| `MAX_STORE_MB` | `2048` | 附件仓库总容量上限，超了返回 507 |
+| `MAX_STORE_MB` | `2048` | 附件 + 图片**合计**的容量上限，超了返回 507。只算附件的话图片就是绕过上限的旁路 |
 
 ## 数据
 
@@ -61,6 +61,10 @@ data/
 
 只有这几个文件，备份直接 `tar` 走。**`signing.key` 丢了等于所有客户端都验签失败**，必须一起备份。
 
+`data/.lock` 是单实例锁：同一个 `DATA_DIR` 起第二个进程会直接报错退出。两个进程各写一份 JSON 时，后会把自己的旧内存整体写回去，看起来正常但公告会一条条消失，所以宁可起不来。
+
+上次被 `kill -9` / OOM 打断留下的 `upload-*` 临时文件，会在下次启动时清掉（只清超过一小时的），否则它们会一直算进配额。
+
 ## HTTP 接口
 
 客户端用：
@@ -68,7 +72,7 @@ data/
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/v1/feed?launcher=&mc=&channel=` | 返回 `{payload, sig}`。带 `If-None-Match` 可拿到 304 |
-| GET | `/v1/pubkey` | `{alg, key}`，公钥是 base64 的 X.509 SubjectPublicKeyInfo |
+| GET | `/v1/pubkey` | `{alg, key}`，公钥是 base64 的 X.509 SubjectPublicKeyInfo，缓存一天 |
 | GET | `/v1/posts/{id}` | 服务端渲染好的整页 HTML，给 WebView 用。**草稿只有带管理令牌才返回 200**，否则 404 |
 | GET | `/media/{name}` | 上传的图片，响应头带一年 `immutable` |
 | GET | `/files/{hash}/{name}` | 附件下载。**一律 `attachment` + `octet-stream`**，浏览器不会打开它 |
@@ -86,6 +90,10 @@ data/
 | POST | `/admin/api/preview` | `{body, format}` → HTML 片段，供管理页预览 |
 | POST | `/admin/api/media` | multipart `file`，≤10 MB，只收 PNG/JPEG/GIF/WebP（正文里显示的图） |
 | POST | `/admin/api/files` | multipart `file`，**任意格式**，≤`MAX_FILE_MB`（附件下载） |
+| GET | `/admin/api/orphans` | 列出磁盘上没有任何公告引用的文件（含字节数）。只报告，不动磁盘 |
+| DELETE | `/admin/api/orphans?confirm=1` | 删掉上面那些文件。**必须带 `confirm=1`**，不带只回 400 |
+
+令牌连续错 10 次会将来源限速 5 分钟（返回 429 并带 `Retry-After`）。来源地址默认取直连地址，只有当直连方是本机/内网代理时才采用 `X-Forwarded-For`——直接暴露公网时任何人都能伪造那个头。
 
 ### feed 的响应
 
@@ -159,7 +167,7 @@ payload 解析后：
 
 上传是流式的：边写临时文件边算 SHA-256，不把整个文件读进内存，所以 100 MB 的包在 256 MB 容器的云应用上也能收。写完才发现超限就删掉临时文件，不会占着空间。
 
-容量用 `MAX_STORE_MB` 卡住。每次上传前扫一遍 `files/` 求和——附件是几十个的量级，不值得为此维护计数文件，也不会因为计数漂移导致配额失效。**配额算的是已落地文件，不含这次的临时文件**，否则小配额下第一个文件永远传不进去。
+容量用 `MAX_STORE_MB` 卡住，口径是 `files/` 加 `media/` 的合计。每次上传前扫一遍求和——几十上百个文件，不值得为此维护计数文件，也不会因为计数漂移导致配额失效。**配额算的是已落地文件，不含这次的临时文件**，所以求和在创建临时文件之前做，否则小配额下第一个文件永远传不进去。
 
 服务端只当仓库，不分析内容。要查毒、要禁 `.exe`，应该在网关或客户端做，不是在这里加一条永远追不完的白名单。
 

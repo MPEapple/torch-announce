@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -59,6 +60,12 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "创建媒体目录失败")
 		return
 	}
+	// 配额要在建临时文件之前算：临时文件就在这个目录里，建完再扫会把自己也算进去。
+	used, err := storageUsage(s.mediaDir, s.filesDir)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "统计存储用量失败")
+		return
+	}
 	tmp, err := os.CreateTemp(s.mediaDir, "upload-*")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "写入失败")
@@ -77,8 +84,9 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	hasher := sha256.New()
 	dst := io.MultiWriter(tmp, hasher)
 	var werr error
+	var copied int64
 	if _, werr = dst.Write(head); werr == nil {
-		_, werr = io.Copy(dst, part)
+		copied, werr = io.Copy(dst, part)
 	}
 	if cerr := tmp.Close(); werr == nil {
 		werr = cerr
@@ -92,6 +100,14 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "写入失败")
+		return
+	}
+
+	total := int64(n) + copied
+	if used+total > s.maxStorage {
+		drop()
+		writeError(w, http.StatusInsufficientStorage,
+			fmt.Sprintf("存储已用 %d MB，配额 %d MB（附件与图片合并计算）", used>>20, s.maxStorage>>20))
 		return
 	}
 
