@@ -1,0 +1,14 @@
+services:
+  announce:
+    build: .
+    image: torch-announce:latest
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      # 对外地址，用于把上传的图片拼成绝对 URL
+      BASE_URL: http://localhost:8080
+      # 不设则自动生成到 /data/admin-token
+      # TORCH_ANNOUNCE_TOKEN: 换成你自己的长随机串

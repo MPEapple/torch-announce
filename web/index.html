@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>公告管理 · torch-announce</title>
+<style>
+  :root {
+    --bg: #f7f8fa; --card: #fff; --line: #e5e7eb; --text: #1f2328;
+    --muted: #6b7280; --accent: #0b6bcb; --warn: #b45309; --crit: #b91c1c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; padding: 14px 20px;
+    background: var(--card); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5;
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  main { max-width: 900px; margin: 0 auto; padding: 20px; }
+  input, select, textarea, button { font: inherit; color: inherit; }
+  input, select, textarea {
+    width: 100%; padding: 7px 10px; border: 1px solid var(--line);
+    border-radius: 7px; background: #fff;
+  }
+  textarea { min-height: 130px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  button { border: 1px solid var(--line); background: #fff; border-radius: 7px; padding: 7px 14px; cursor: pointer; }
+  button:hover { border-color: #c9ced6; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.ghost { border: none; background: none; color: var(--muted); padding: 4px 6px; }
+  button.ghost:hover { color: var(--crit); }
+  .bar { display: flex; gap: 10px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 12px; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .row > * { flex: 1 1 160px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .field { margin-bottom: 12px; }
+  .title-line { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .title-line strong { font-size: 15px; }
+  .tag { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .tag.on { color: #067647; border-color: #abefc6; background: #ecfdf3; }
+  .tag.warning { color: var(--warn); border-color: #fed7aa; background: #fff7ed; }
+  .tag.critical { color: var(--crit); border-color: #fecaca; background: #fef2f2; }
+  .body { white-space: pre-wrap; color: #374151; margin: 8px 0; max-height: 120px; overflow: hidden; }
+  .meta { font-size: 12px; color: var(--muted); }
+  .empty { text-align: center; color: var(--muted); padding: 40px 0; }
+  .hidden { display: none !important; }
+  .err { color: var(--crit); font-size: 12px; }
+  .thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .thumb { position: relative; width: 88px; height: 66px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #f2f4f7; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb button {
+    position: absolute; top: 2px; right: 2px; padding: 0 5px; line-height: 16px;
+    font-size: 12px; border-radius: 5px; background: rgba(0,0,0,.55); color: #fff; border: none;
+  }
+  dialog { border: none; border-radius: 14px; padding: 0; width: min(720px, 94vw); box-shadow: 0 20px 50px rgba(16,24,40,.18); }
+  dialog::backdrop { background: rgba(16,24,40,.35); }
+  .dialog-body { padding: 20px; max-height: 84vh; overflow: auto; }
+  .dialog-foot { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--line); }
+  .preview {
+    border: 1px solid var(--line); border-radius: 9px; margin-top: 10px;
+    background: #fff; overflow: hidden;
+  }
+  .preview iframe { width: 100%; border: none; display: block; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>公告管理</h1>
+  <span class="meta" id="hint"></span>
+</header>
+
+<main>
+  <div class="card" id="login">
+    <div class="field">
+      <label for="token">管理令牌（存在浏览器本地，不上传）</label>
+      <input id="token" type="password" placeholder="data/admin-token 里的那串" autocomplete="off">
+    </div>
+    <button class="primary" id="save-token">进入</button>
+    <span id="login-msg" class="err"></span>
+  </div>
+
+  <div id="panel" class="hidden">
+    <div class="bar">
+      <button class="primary" id="new">写公告</button>
+      <button id="refresh">刷新</button>
+      <span class="meta" id="count"></span>
+    </div>
+    <div id="list"></div>
+  </div>
+</main>
+
+<dialog id="editor">
+  <form method="dialog" id="form">
+    <div class="dialog-body">
+      <div class="field">
+        <label for="f-title">标题</label>
+        <input id="f-title" maxlength="120">
+      </div>
+
+      <div class="row">
+        <div class="field">
+          <label for="f-format">正文格式</label>
+          <select id="f-format">
+            <option value="plain">纯文本（保留换行）</option>
+            <option value="markdown">Markdown</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="f-level">级别</label>
+          <select id="f-level">
+            <option value="info">info · 普通列表</option>
+            <option value="warning">warning · 高亮</option>
+            <option value="critical">critical · 强制弹窗</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="f-expires">过期时间（留空为永久）</label>
+          <input id="f-expires" type="datetime-local">
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="f-body">正文</label>
+        <textarea id="f-body" placeholder="Markdown 支持标题、列表、表格、代码块、图片语法"></textarea>
+        <div class="bar" style="margin:8px 0 0">
+          <button type="button" id="pick">插入图片 / GIF</button>
+          <input type="file" id="file" accept="image/png,image/jpeg,image/gif,image/webp" class="hidden">
+          <span class="meta" id="upload-msg"></span>
+        </div>
+        <div class="thumbs" id="thumbs"></div>
+        <div class="preview"><iframe id="preview" style="height:0"></iframe></div>
+      </div>
+
+      <div class="row">
+        <div class="field"><label for="f-lmin">启动器最低版本</label><input id="f-lmin" placeholder="1.4.0"></div>
+        <div class="field"><label for="f-lmax">启动器最高版本</label><input id="f-lmax" placeholder="1.6.0"></div>
+      </div>
+      <div class="row">
+        <div class="field"><label for="f-mc">限定游戏版本（逗号分隔）</label><input id="f-mc" placeholder="1.20.1, 1.21"></div>
+        <div class="field"><label for="f-channel">限定渠道（逗号分隔）</label><input id="f-channel" placeholder="stable, beta"></div>
+      </div>
+      <div class="row">
+        <div class="field"><label for="f-docurl">关联文档链接</label><input id="f-docurl" placeholder="https://…"></div>
+        <div class="field"><label for="f-doctitle">文档标题</label><input id="f-doctitle" placeholder="完整说明"></div>
+      </div>
+
+      <div class="row">
+        <div class="field"><label><input type="checkbox" id="f-pinned" style="width:auto"> 置顶</label></div>
+        <div class="field"><label><input type="checkbox" id="f-dismissible" style="width:auto"> 用户可关闭</label></div>
+        <div class="field"><label><input type="checkbox" id="f-published" style="width:auto"> 立即发布</label></div>
+      </div>
+      <div id="editor-msg" class="err"></div>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" id="cancel">取消</button>
+      <button type="button" class="primary" id="submit">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const TOKEN_KEY = "torch-announce-token";
+const state = { items: [], editing: null, media: [] };
+
+const $ = (id) => document.getElementById(id);
+const token = () => localStorage.getItem(TOKEN_KEY) || "";
+
+async function api(path, options = {}) {
+  const res = await fetch("/admin/api/announcements" + path, {
+    ...options,
+    headers: { "Authorization": "Bearer " + token(), "Content-Type": "application/json", ...(options.headers || {}) },
+  });
+  if (res.status === 401) { localStorage.removeItem(TOKEN_KEY); showLogin("令牌无效，请重新输入"); throw new Error("unauthorized"); }
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  return data;
+}
+
+function showLogin(msg) {
+  $("panel").classList.add("hidden");
+  $("login").classList.remove("hidden");
+  $("login-msg").textContent = msg || "";
+}
+
+async function load() {
+  try { state.items = await api(""); render(); }
+  catch (e) { if (e.message !== "unauthorized") showLogin(e.message); }
+}
+
+function render() {
+  const holder = $("list");
+  $("count").textContent = state.items.length ? "共 " + state.items.length + " 条" : "";
+  if (!state.items.length) { holder.innerHTML = '<div class="empty">还没有公告</div>'; return; }
+  holder.innerHTML = "";
+  for (const a of state.items) holder.appendChild(card(a));
+}
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+}
+
+function card(a) {
+  const box = el("div", "card");
+  const head = el("div", "title-line");
+  head.appendChild(el("strong", null, a.title));
+  head.appendChild(tag(a.published ? "已发布" : "草稿", a.published ? "on" : ""));
+  head.appendChild(tag(a.level, a.level === "info" ? "" : a.level));
+  if (a.format === "markdown") head.appendChild(tag("MD", ""));
+  if (a.pinned) head.appendChild(tag("置顶", ""));
+  if (a.media && a.media.length) head.appendChild(tag(a.media.length + " 图", ""));
+  if (a.doc_url) head.appendChild(tag("带文档", ""));
+
+  const body = el("div", "body", a.format === "markdown" ? a.body.replace(/[#*`>]/g, "").slice(0, 160) : a.body);
+
+  const meta = el("div", "meta");
+  const bits = [describeTarget(a.targets)];
+  if (a.expires_at) bits.push("至 " + new Date(a.expires_at).toLocaleString());
+  bits.push("更新于 " + new Date(a.updated_at).toLocaleString());
+  meta.textContent = bits.filter(Boolean).join(" · ");
+
+  const actions = el("div", "bar");
+  actions.style.margin = "10px 0 0";
+  const edit = el("button", null, "编辑");
+  edit.onclick = () => openEditor(a);
+  const view = el("button", null, "预览");
+  view.onclick = () => window.open("/v1/posts/" + a.id, "_blank");
+  const del = el("button", "ghost", "删除");
+  del.onclick = () => remove(a);
+  actions.append(edit, view, del);
+
+  box.append(head, body, meta, actions);
+  return box;
+}
+
+function tag(text, cls) { return el("span", "tag " + (cls || ""), text); }
+
+function describeTarget(t) {
+  if (!t) return "";
+  const parts = [];
+  if (t.launcher_eq) parts.push("仅 " + t.launcher_eq);
+  else if (t.launcher_min || t.launcher_max) parts.push("启动器 " + (t.launcher_min || "…") + " ~ " + (t.launcher_max || "…"));
+  if (t.mc && t.mc.length) parts.push("MC " + t.mc.join("/"));
+  if (t.channel && t.channel.length) parts.push("渠道 " + t.channel.join("/"));
+  return parts.join("，");
+}
+
+function openEditor(a) {
+  state.editing = a || null;
+  state.media = a && a.media ? a.media.slice() : [];
+  $("f-title").value = a ? a.title : "";
+  $("f-body").value = a ? a.body : "";
+  $("f-format").value = a && a.format ? a.format : "plain";
+  $("f-level").value = a ? a.level : "info";
+  $("f-pinned").checked = !!(a && a.pinned);
+  $("f-dismissible").checked = a ? a.dismissible : true;
+  $("f-published").checked = a ? a.published : true;
+  $("f-lmin").value = a && a.targets ? a.targets.launcher_min || "" : "";
+  $("f-lmax").value = a && a.targets ? a.targets.launcher_max || "" : "";
+  $("f-mc").value = a && a.targets && a.targets.mc ? a.targets.mc.join(", ") : "";
+  $("f-channel").value = a && a.targets && a.targets.channel ? a.targets.channel.join(", ") : "";
+  $("f-docurl").value = a ? a.doc_url || "" : "";
+  $("f-doctitle").value = a ? a.doc_title || "" : "";
+  $("f-expires").value = toLocalInput(a && a.expires_at);
+  $("editor-msg").textContent = "";
+  $("upload-msg").textContent = "";
+  renderThumbs();
+  $("editor").showModal();
+  updatePreview();
+}
+
+function renderThumbs() {
+  const box = $("thumbs");
+  box.innerHTML = "";
+  state.media.forEach((m, i) => {
+    const d = el("div", "thumb");
+    const img = document.createElement("img");
+    img.src = m.url; img.alt = m.alt || "";
+    const rm = el("button", null, "×");
+    rm.title = "移除";
+    rm.onclick = () => { state.media.splice(i, 1); renderThumbs(); };
+    d.append(img, rm);
+    box.appendChild(d);
+  });
+}
+
+function toLocalInput(iso) {
+  if (!iso) return "";
+  const d = new Date(iso), p = (n) => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + "T" + p(d.getHours()) + ":" + p(d.getMinutes());
+}
+
+function splitList(v) { return v.split(/[,，]/).map((s) => s.trim()).filter(Boolean); }
+
+function payload() {
+  const expires = $("f-expires").value;
+  return {
+    title: $("f-title").value.trim(),
+    body: $("f-body").value.trim(),
+    format: $("f-format").value,
+    level: $("f-level").value,
+    pinned: $("f-pinned").checked,
+    dismissible: $("f-dismissible").checked,
+    published: $("f-published").checked,
+    media: state.media,
+    doc_url: $("f-docurl").value.trim(),
+    doc_title: $("f-doctitle").value.trim(),
+    targets: {
+      launcher_min: $("f-lmin").value.trim(),
+      launcher_max: $("f-lmax").value.trim(),
+      launcher_eq: "",
+      mc: splitList($("f-mc").value),
+      channel: splitList($("f-channel").value),
+    },
+    expires_at: expires ? new Date(expires).toISOString() : null,
+  };
+}
+
+let previewTimer = null;
+function updatePreview() {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(async () => {
+    const body = $("f-body").value;
+    const frame = $("preview");
+    if (!body.trim()) { frame.style.height = "0"; return; }
+    try {
+      const res = await fetch("/admin/api/preview", {
+        method: "POST",
+        headers: { "Authorization": "Bearer " + token(), "Content-Type": "application/json" },
+        body: JSON.stringify({ body, format: $("f-format").value }),
+      });
+      if (!res.ok) return;
+      const html = await res.text();
+      frame.srcdoc = '<meta charset="utf-8"><style>body{margin:0;padding:14px;font:14px/1.7 -apple-system,"PingFang SC",sans-serif;color:#1f2328}img{max-width:100%;border-radius:6px}pre{background:#f2f4f7;padding:8px;border-radius:6px;overflow:auto}code{background:#f2f4f7;padding:1px 4px;border-radius:4px}blockquote{border-left:3px solid #ddd;margin:0;padding-left:10px;color:#666}table{border-collapse:collapse}td,th{border:1px solid #e5e7eb;padding:5px 8px}</style>' + html;
+      frame.onload = () => { frame.style.height = (frame.contentDocument.body.scrollHeight + 8) + "px"; };
+    } catch (e) { /* 预览失败不影响保存 */ }
+  }, 400);
+}
+
+async function submit() {
+  const data = payload();
+  if (!data.title || !data.body) {
+    $("editor-msg").textContent = "标题和正文都要填";
+    return;
+  }
+  try {
+    if (state.editing) await api("/" + state.editing.id, { method: "PUT", body: JSON.stringify(data) });
+    else await api("", { method: "POST", body: JSON.stringify(data) });
+    $("editor").close();
+    await load();
+  } catch (e) { $("editor-msg").textContent = e.message; }
+}
+
+async function remove(a) {
+  if (!confirm("删除《" + a.title + "》？此操作不可撤销。")) return;
+  try { await api("/" + a.id, { method: "DELETE" }); await load(); }
+  catch (e) { alert(e.message); }
+}
+
+async function uploadFile(file) {
+  const msg = $("upload-msg");
+  msg.textContent = "上传中…";
+  const form = new FormData();
+  form.append("file", file);
+  try {
+    const res = await fetch("/admin/api/media", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + token() },
+      body: form,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    state.media.push({ url: data.url, kind: data.kind, alt: "" });
+    if (state.media.length > 9) state.media.pop();
+    renderThumbs();
+
+    // 同时把图片写进正文，客户端就算不认 media 字段也能看到。
+    const ta = $("f-body");
+    const insert = "![](" + data.url + ")";
+    const at = ta.selectionStart || ta.value.length;
+    ta.value = ta.value.slice(0, at) + insert + ta.value.slice(at);
+    ta.focus();
+    updatePreview();
+    msg.textContent = "已插入";
+    setTimeout(() => { msg.textContent = ""; }, 2000);
+  } catch (e) {
+    msg.textContent = e.message;
+  }
+}
+
+$("save-token").onclick = () => {
+  const v = $("token").value.trim();
+  if (!v) return;
+  localStorage.setItem(TOKEN_KEY, v);
+  $("login").classList.add("hidden");
+  $("panel").classList.remove("hidden");
+  load();
+};
+$("new").onclick = () => openEditor(null);
+$("refresh").onclick = load;
+$("cancel").onclick = () => $("editor").close();
+$("submit").onclick = submit;
+$("form").onsubmit = (e) => { e.preventDefault(); submit(); };
+$("pick").onclick = () => $("file").click();
+$("file").onchange = (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (f) uploadFile(f);
+  e.target.value = "";
+};
+$("f-body").oninput = updatePreview;
+$("f-format").onchange = updatePreview;
+
+// 拖拽图片到正文框也能上传。
+$("f-body").addEventListener("dragover", (e) => e.preventDefault());
+$("f-body").addEventListener("drop", (e) => {
+  e.preventDefault();
+  const f = e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f && f.type.startsWith("image/")) uploadFile(f);
+});
+
+if (token()) {
+  $("login").classList.add("hidden");
+  $("panel").classList.remove("hidden");
+  load();
+}
+</script>
+</body>
+</html>
