@@ -15,6 +15,9 @@ ENV DATA_DIR=/data \
     ADDR=:8080
 VOLUME ["/data"]
 EXPOSE 8080
+# 容器编排靠这个判断进程是不是真的还能服务，进程活着但 store 卡死时也能被发现。
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1
 # 云应用的持久卷挂载后属主通常是 root，这里保持 root 运行以免写不进 /data。
 # 若自己控制卷权限，可加 USER 65534:65534。
 ENTRYPOINT ["torch-announce"]

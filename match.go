@@ -97,7 +97,13 @@ func parseVersion(raw string) *version {
 		return nil
 	}
 	v := &version{}
-	if i := strings.IndexAny(s, "-+"); i >= 0 {
+	// 语义版本里 + 之后是 build 元数据，不参与比较，必须先砍掉；
+	// 只有 - 之后才是预发布标签。混在一起会把 1.4.0+build 判成低于 1.4.0，
+	// 客户端只要上报带 build 的版本号，针对该版本的公告就永远发不出去。
+	if i := strings.IndexByte(s, '+'); i >= 0 {
+		s = s[:i]
+	}
+	if i := strings.IndexByte(s, '-'); i >= 0 {
 		v.pre = s[i+1:]
 		s = s[:i]
 	}

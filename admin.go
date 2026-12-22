@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"sort"
 )
@@ -69,10 +70,17 @@ func decodeAnnouncement(r *http.Request) (*Announcement, error) {
 	return &a, nil
 }
 
+// writeStoreError 只把"输入不对"翻成 400。磁盘写失败、序列化失败这类是服务端问题，
+// 报 400 会让调用方以为是自己的 JSON 有问题，真正的原因反而被盖住。
 func writeStoreError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errNotFound) {
+	var bad invalidError
+	switch {
+	case errors.Is(err, errNotFound):
 		writeError(w, http.StatusNotFound, "公告不存在")
-		return
+	case errors.As(err, &bad):
+		writeError(w, http.StatusBadRequest, bad.Error())
+	default:
+		log.Printf("保存公告失败: %v", err)
+		writeError(w, http.StatusInternalServerError, "保存失败，请查看服务端日志")
 	}
-	writeError(w, http.StatusBadRequest, err.Error())
 }

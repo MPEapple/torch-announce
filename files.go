@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,13 +30,19 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	// 多留 1 MB 给 multipart 边界和文件名，超出的部分由后面的长度判断兜住。
 	r.Body = http.MaxBytesReader(w, r.Body, s.maxFile+(1<<20))
 
-	file, header, err := r.FormFile("file")
+	// 用 MultipartReader 而不是 r.FormFile：FormFile 会先让 net/http 把整个
+	// multipart 落盘到系统临时目录（32 MB 以上必然如此），再复制一份到我们自己的
+	// 临时文件。默认上限 100 MB，等于每次上传写两遍磁盘、占双份空间。
+	part, err := firstFilePart(r)
 	if err != nil {
-		limit := s.maxFile >> 20
-		writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("没有收到文件，或超过 %d MB", limit))
+		writeError(w, http.StatusBadRequest, "请求必须是 multipart/form-data")
 		return
 	}
-	defer file.Close()
+	if part == nil {
+		writeError(w, http.StatusBadRequest, `缺少 file 字段（multipart 表单里要有一个带文件名的 file）`)
+		return
+	}
+	defer part.Close()
 
 	if err := os.MkdirAll(s.filesDir, 0o755); err != nil {
 		writeError(w, http.StatusInternalServerError, "创建附件目录失败")
@@ -46,7 +53,9 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	// 建完再扫会把这次上传自己算进去，导致小配额永远传不进第一个文件。
 	used, err := dirSize(s.filesDir)
 	if err != nil {
-		used = 0
+		// 扫不出来就不能拍成 0，否则配额形同虚设。宁可这次失败。
+		writeError(w, http.StatusInternalServerError, "统计附件用量失败")
+		return
 	}
 
 	tmp, err := os.CreateTemp(s.filesDir, "upload-*")
@@ -62,9 +71,15 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 
 	hasher := sha256.New()
 	// 多读 1 字节用来判断是否超限，避免把恰好等于上限的文件误判。
-	written, err := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(file, s.maxFile+1))
+	written, err := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(part, s.maxFile+1))
 	if err != nil {
 		cleanup()
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge,
+				fmt.Sprintf("文件超过 %d MB 上限", s.maxFile>>20))
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "写入失败")
 		return
 	}
@@ -89,7 +104,7 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 
 	sum := hex.EncodeToString(hasher.Sum(nil))
 	dir := sum[:16]
-	name := safeFileName(header.Filename)
+	name := safeFileName(part.FileName())
 	dest := filepath.Join(s.filesDir, dir, name)
 
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
@@ -111,8 +126,30 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		URL:    s.absoluteURL(r, "/files/"+dir+"/"+url.PathEscape(name)),
 		Size:   written,
 		SHA256: sum,
-		Mime:   header.Header.Get("Content-Type"),
+		Mime:   part.Header.Get("Content-Type"),
 	})
+}
+
+// firstFilePart 找到 multipart 里第一个带文件名的 file 字段，并把它留在流式状态。
+// 找不到返回 (nil, nil)；请求本身不是 multipart 才返回错误。
+func firstFilePart(r *http.Request) (*multipart.Part, error) {
+	mr, err := r.MultipartReader()
+	if err != nil {
+		return nil, err
+	}
+	for {
+		p, err := mr.NextPart()
+		if err == io.EOF {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if p.FormName() == "file" && p.FileName() != "" {
+			return p, nil
+		}
+		p.Close()
+	}
 }
 
 // handleFileDownload 一律作为附件下载：不猜 Content-Type、不允许内联渲染。
@@ -148,7 +185,27 @@ func disposition(name string) string {
 		}
 		return '_'
 	}, name)
-	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, ascii, url.PathEscape(name))
+	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, ascii, rfc5987(name))
+}
+
+// rfc5987 按 RFC 5987 的 attr-char 白名单转义。
+// 原来用 url.PathEscape，它按 path 段规则办事，会把 ' ( ) * 之类原样放出去，
+// 这些字符落在 filename* 里属于非法取值，个别客户端会整条头解析失败。
+func rfc5987(s string) string {
+	const attrChar = "!#$&+-.^_`|~"
+	var b strings.Builder
+	b.Grow(len(s) * 3)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9',
+			strings.IndexByte(attrChar, c) >= 0:
+			b.WriteByte(c)
+		default:
+			b.WriteString(fmt.Sprintf("%%%02X", c))
+		}
+	}
+	return b.String()
 }
 
 // safeFileName 只保留一个干净的基名：去路径、去控制字符、限长并保住扩展名。

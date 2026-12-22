@@ -16,7 +16,7 @@
 
 - **目标条件**：每条公告可以限定启动器版本区间、游戏版本、渠道。客户端把版本号带上来，服务端只回它该看到的。
 - **ECDSA P-256 签名**：服务端用私钥签，客户端内置公钥验。验不过就当没收到。
-- **ETag + 304**：内容没变时一个字节都不下。
+- **ETag + 304**：内容没变时一个字节都不下。响应头是 `no-cache` 而不是 `max-age`：紧急公告要能立刻到，缓存正文得不偿失。
 
 ## 快速开始
 
@@ -69,7 +69,7 @@ data/
 |---|---|---|
 | GET | `/v1/feed?launcher=&mc=&channel=` | 返回 `{payload, sig}`。带 `If-None-Match` 可拿到 304 |
 | GET | `/v1/pubkey` | `{alg, key}`，公钥是 base64 的 X.509 SubjectPublicKeyInfo |
-| GET | `/v1/posts/{id}` | 服务端渲染好的整页 HTML，给 WebView 用 |
+| GET | `/v1/posts/{id}` | 服务端渲染好的整页 HTML，给 WebView 用。**草稿只有带管理令牌才返回 200**，否则 404 |
 | GET | `/media/{name}` | 上传的图片，响应头带一年 `immutable` |
 | GET | `/files/{hash}/{name}` | 附件下载。**一律 `attachment` + `octet-stream`**，浏览器不会打开它 |
 | GET | `/healthz` | 存活探针 |

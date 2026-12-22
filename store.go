@@ -22,6 +22,12 @@ type Store struct {
 
 var errNotFound = errors.New("公告不存在")
 
+// invalidError 表示用户输入不合法，调用方该改请求（400）。
+// 与磁盘写失败、JSON 编码失败这类服务端故障区分开，后者必须报 500。
+type invalidError struct{ msg string }
+
+func (e invalidError) Error() string { return e.msg }
+
 func NewStore(path string) (*Store, error) {
 	s := &Store{path: path}
 	raw, err := os.ReadFile(path)
@@ -114,7 +120,7 @@ func (s *Store) Delete(id string) error {
 func (s *Store) save(next []Announcement, changed Announcement) (Announcement, error) {
 	changed.normalize()
 	if err := changed.validate(); err != nil {
-		return Announcement{}, err
+		return Announcement{}, invalidError{err.Error()}
 	}
 	for i := range next {
 		if next[i].ID == changed.ID {
@@ -158,7 +164,17 @@ func writeFile(path string, items []Announcement) error {
 		os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	// rename 本身是原子的，但目录项要等目录 fsync 才真正落盘。
+	// 少了这一步，掉电后可能回到上一版 JSON —— 刚发出去的公告就白发了。
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
 }
 
 // newID 用时间戳保证可排序，后缀随机避免同毫秒撞号。

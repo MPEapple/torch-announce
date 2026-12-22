@@ -7,6 +7,7 @@
 <style>
   :root {
     --bg: #f7f8fa; --card: #fff; --line: #e5e7eb; --text: #1f2328;
+    --soft: #fafbfc;
     --muted: #6b7280; --accent: #0b6bcb; --warn: #b45309; --crit: #b91c1c;
   }
   * { box-sizing: border-box; }
@@ -144,12 +145,13 @@
           <span class="meta" id="afile-msg"></span>
         </div>
         <div id="files"></div>
-        <div class="preview"><iframe id="preview" style="height:0"></iframe></div>
+        <div class="preview"><iframe id="preview" sandbox="allow-same-origin" style="height:0"></iframe></div>
       </div>
 
       <div class="row">
         <div class="field"><label for="f-lmin">启动器最低版本</label><input id="f-lmin" placeholder="1.4.0"></div>
         <div class="field"><label for="f-lmax">启动器最高版本</label><input id="f-lmax" placeholder="1.6.0"></div>
+        <div class="field"><label for="f-leq">仅此版本</label><input id="f-leq" placeholder="精确匹配，比如 1.4.7"></div>
       </div>
       <div class="row">
         <div class="field"><label for="f-mc">限定游戏版本（逗号分隔）</label><input id="f-mc" placeholder="1.20.1, 1.21"></div>
@@ -244,7 +246,7 @@ function card(a) {
   const edit = el("button", null, "编辑");
   edit.onclick = () => openEditor(a);
   const view = el("button", null, "预览");
-  view.onclick = () => window.open("/v1/posts/" + a.id, "_blank");
+  view.onclick = () => openPost(a);
   const del = el("button", "ghost", "删除");
   del.onclick = () => remove(a);
   actions.append(edit, view, del);
@@ -254,6 +256,31 @@ function card(a) {
 }
 
 function tag(text, cls) { return el("span", "tag " + (cls || ""), text); }
+
+// 草稿要带令牌才读得到，直接 window.open 会丢掉 Authorization 变成 404。
+// 所以先同步开窗（避免被拦弹窗），再带令牌取回 HTML 塞进去。
+async function openPost(a) {
+  const win = window.open("", "_blank");
+  if (!win) { alert("浏览器拦了新窗口，请允许本站弹窗"); return; }
+  win.document.title = a.title;
+  win.document.body.textContent = "加载中…";
+  try {
+    const res = await fetch("/v1/posts/" + encodeURIComponent(a.id), {
+      headers: { "Authorization": "Bearer " + token() },
+    });
+    const html = await res.text();
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    // 新窗口的文档地址是 about:blank，相对路径 /media/xxx 解析不出来，
+    // 补一个绝对 base 再写进去，图片才显示得出来。
+    const base = '<base href="' + location.origin + '/">';
+    const doc = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => m + base) : base + html;
+    win.document.open();
+    win.document.write(doc);
+    win.document.close();
+  } catch (e) {
+    win.document.body.textContent = "打开失败：" + e.message;
+  }
+}
 
 function describeTarget(t) {
   if (!t) return "";
@@ -278,6 +305,7 @@ function openEditor(a) {
   $("f-published").checked = a ? a.published : true;
   $("f-lmin").value = a && a.targets ? a.targets.launcher_min || "" : "";
   $("f-lmax").value = a && a.targets ? a.targets.launcher_max || "" : "";
+  $("f-leq").value = a && a.targets ? a.targets.launcher_eq || "" : "";
   $("f-mc").value = a && a.targets && a.targets.mc ? a.targets.mc.join(", ") : "";
   $("f-channel").value = a && a.targets && a.targets.channel ? a.targets.channel.join(", ") : "";
   $("f-docurl").value = a ? a.doc_url || "" : "";
@@ -370,7 +398,7 @@ function payload() {
     targets: {
       launcher_min: $("f-lmin").value.trim(),
       launcher_max: $("f-lmax").value.trim(),
-      launcher_eq: "",
+      launcher_eq: $("f-leq").value.trim(),
       mc: splitList($("f-mc").value),
       channel: splitList($("f-channel").value),
     },
@@ -379,8 +407,10 @@ function payload() {
 }
 
 let previewTimer = null;
+let previewSeq = 0;
 function updatePreview() {
   clearTimeout(previewTimer);
+  const seq = ++previewSeq;
   previewTimer = setTimeout(async () => {
     const body = $("f-body").value;
     const frame = $("preview");
@@ -393,8 +423,15 @@ function updatePreview() {
       });
       if (!res.ok) return;
       const html = await res.text();
+      // 打字快时后发的请求可能先回，旧结果会把新内容盖掉，用序号丢弃过期响应。
+      if (seq !== previewSeq) return;
+      // 先绑 onload 再赋 srcdoc：反过来写的话，命中缓存或渲染够快时
+      // onload 已经触发完，回调才装上，高度就永远停在 0。
+      frame.onload = () => {
+        const b = frame.contentDocument && frame.contentDocument.body;
+        if (b) frame.style.height = (b.scrollHeight + 8) + "px";
+      };
       frame.srcdoc = '<meta charset="utf-8"><style>body{margin:0;padding:14px;font:14px/1.7 -apple-system,"PingFang SC",sans-serif;color:#1f2328}img{max-width:100%;border-radius:6px}pre{background:#f2f4f7;padding:8px;border-radius:6px;overflow:auto}code{background:#f2f4f7;padding:1px 4px;border-radius:4px}blockquote{border-left:3px solid #ddd;margin:0;padding-left:10px;color:#666}table{border-collapse:collapse}td,th{border:1px solid #e5e7eb;padding:5px 8px}</style>' + html;
-      frame.onload = () => { frame.style.height = (frame.contentDocument.body.scrollHeight + 8) + "px"; };
     } catch (e) { /* 预览失败不影响保存 */ }
   }, 400);
 }
@@ -432,18 +469,23 @@ async function uploadFile(file) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
-    state.media.push({ url: data.url, kind: data.kind, alt: "" });
-    if (state.media.length > 9) state.media.pop();
-    renderThumbs();
+    // 上限 9 张：多出来的不能静默顶掉上一张，否则用户以为加上了、实际上丢了。
+    if (state.media.length >= 9) {
+      msg.textContent = "图片最多 9 张，这张没加进附件，只插进了正文";
+    } else {
+      state.media.push({ url: data.url, kind: data.kind, alt: "" });
+      renderThumbs();
+      msg.textContent = "已插入";
+    }
 
     // 同时把图片写进正文，客户端就算不认 media 字段也能看到。
     const ta = $("f-body");
     const insert = "![](" + data.url + ")";
-    const at = ta.selectionStart || ta.value.length;
+    // 光标在开头时 selectionStart 就是 0，用 || 会当成"没有选区"跳到末尾。
+    const at = ta.selectionStart == null ? ta.value.length : ta.selectionStart;
     ta.value = ta.value.slice(0, at) + insert + ta.value.slice(at);
     ta.focus();
     updatePreview();
-    msg.textContent = "已插入";
     setTimeout(() => { msg.textContent = ""; }, 2000);
   } catch (e) {
     msg.textContent = e.message;

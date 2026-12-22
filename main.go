@@ -131,7 +131,9 @@ func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request) {
 	sum := sha256.Sum256(raw)
 	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "public, max-age=300")
+	// 不能给 max-age：critical 公告要求立刻弹窗，缓存 5 分钟等于延迟 5 分钟。
+	// no-cache 允许存但每次必须回源校验，有 ETag 兜底，未变时只花一个 304。
+	w.Header().Set("Cache-Control", "no-cache")
 	if match := r.Header.Get("If-None-Match"); match != "" && strings.Contains(match, etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
@@ -153,13 +155,29 @@ func (s *Server) handlePubkey(w http.ResponseWriter, _ *http.Request) {
 // guard 用 Bearer 令牌保护管理接口；比对前先比长度，避免明显的时间侧信道。
 func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if len(got) != len(s.token) || !equalConstantTime(got, s.token) {
+		if !s.adminRequest(r) {
 			writeError(w, http.StatusUnauthorized, "令牌无效")
 			return
 		}
 		next(w, r)
 	}
+}
+
+// bearer 取出 Bearer 令牌。按 RFC 7235 方案名大小写不敏感，
+// 写 "bearer xxx" 的客户端/脚本不该被无理由拒掉。
+func bearer(r *http.Request) string {
+	h := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(h) < 7 || !strings.EqualFold(h[:7], "bearer ") {
+		return ""
+	}
+	return strings.TrimSpace(h[7:])
+}
+
+// adminRequest 判断这次请求是否带上了正确的管理令牌。
+// 详情页复用它放行草稿预览，其余公开接口一律不认。
+func (s *Server) adminRequest(r *http.Request) bool {
+	got := bearer(r)
+	return got != "" && len(got) == len(s.token) && equalConstantTime(got, s.token)
 }
 
 // equalConstantTime 要求两者等长，逐字节累积差异，不提前返回。
@@ -209,14 +227,24 @@ func adminPage() http.Handler {
 		if name == "" {
 			name = "index.html"
 		}
+		// 管理页是操作界面，升级后必须立刻生效，缓存住了会让人对着旧界面调新接口。
+		w.Header().Set("Cache-Control", "no-store")
+		if strings.Contains(name, "..") {
+			http.NotFound(w, r)
+			return
+		}
 		data, err := fs.ReadFile(sub, name)
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
+		// 认不出扩展名时给 octet-stream，别让浏览器按内容嗅探。
 		if ct := mime.TypeByExtension(path.Ext(name)); ct != "" {
 			w.Header().Set("Content-Type", ct)
+		} else {
+			w.Header().Set("Content-Type", "application/octet-stream")
 		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(data)
 	})

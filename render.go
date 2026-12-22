@@ -22,8 +22,11 @@ var md = goldmark.New(
 // 免得好端端的一条公告因为一个下划线变成斜体。
 func renderBody(a Announcement) (template.HTML, error) {
 	if a.Format != FormatMarkdown {
-		escaped := template.HTMLEscapeString(a.Body)
-		escaped = strings.ReplaceAll(escaped, "\r\n", "\n")
+		// 先统一换行再转义：只处理 \r\n 会漏掉单独 \r（老式 Mac 换行，
+		// 以及部分编辑器粘贴进来的内容），那种正文在页面上会挤成一整行。
+		body := strings.ReplaceAll(a.Body, "\r\n", "\n")
+		body = strings.ReplaceAll(body, "\r", "\n")
+		escaped := template.HTMLEscapeString(body)
 		return template.HTML(strings.ReplaceAll(escaped, "\n", "<br>\n")), nil
 	}
 	var buf bytes.Buffer

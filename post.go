@@ -32,12 +32,22 @@ func (s *Server) handlePostPage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// 草稿只有带管理令牌的请求能看到（管理页"预览"要用），匿名猜 ID 一律 404。
+	// 这里刻意回 404 而不是 403：不确认"这个 ID 存在但是草稿"。
+	if !a.Published && !s.adminRequest(r) {
+		http.NotFound(w, r)
+		return
+	}
 	page, err := renderPostPage(a)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "渲染失败")
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "public, max-age=60")
+	if a.Published {
+		w.Header().Set("Cache-Control", "public, max-age=60")
+	} else {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	_, _ = w.Write([]byte(page))
 }

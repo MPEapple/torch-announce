@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -26,16 +27,23 @@ var mediaName = regexp.MustCompile(`^[a-f0-9]{16}\.(png|jpg|gif|webp)$`)
 // handleUpload 收一张图，按内容哈希命名，同样的图重复上传不会占两份空间。
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
-	file, _, err := r.FormFile("file")
+
+	// 和附件一样走流式解析，不用 r.FormFile：后者会先把整个 multipart
+	// 落到系统临时目录，再复制一份进来，等于写两遍磁盘。
+	part, err := firstFilePart(r)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "没有收到文件，或文件超过 "+humanSize(maxUploadBytes))
+		writeError(w, http.StatusBadRequest, "请求必须是 multipart/form-data")
 		return
 	}
-	defer file.Close()
+	if part == nil {
+		writeError(w, http.StatusBadRequest, "没有收到文件")
+		return
+	}
+	defer part.Close()
 
 	head := make([]byte, 512)
-	n, err := io.ReadFull(file, head)
-	if err != nil && err != io.ErrUnexpectedEOF {
+	n, rerr := io.ReadFull(part, head)
+	if rerr != nil && rerr != io.ErrUnexpectedEOF {
 		writeError(w, http.StatusBadRequest, "读取文件失败")
 		return
 	}
@@ -64,16 +72,25 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 
 	// 哈希必须覆盖整张图。只算读出来的这 512 字节头，会让前 512 字节相同的
 	// 两张图撞成同一个名字，第二张直接复用第一张的地址，用户看到的是串图。
+	// 写入结果单独放一个变量：叠在上面的 err 会被中间的成功操作改成 nil，
+	// 小图（< 512 字节，ReadFull 返回 ErrUnexpectedEOF）就会漏判成失败。
 	hasher := sha256.New()
 	dst := io.MultiWriter(tmp, hasher)
-	if _, err := dst.Write(head); err == nil {
-		_, err = io.Copy(dst, file)
+	var werr error
+	if _, werr = dst.Write(head); werr == nil {
+		_, werr = io.Copy(dst, part)
 	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
+	if cerr := tmp.Close(); werr == nil {
+		werr = cerr
 	}
-	if err != nil {
+	if werr != nil {
 		drop()
+		var maxErr *http.MaxBytesError
+		if errors.As(werr, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge,
+				"图片超过 "+humanSize(maxUploadBytes)+" 上限")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "写入失败")
 		return
 	}
