@@ -1,4 +1,4 @@
-module github.com/57678989/torch-announce
+module github.com/mpeapple/torch-announce
 
 go 1.23
 

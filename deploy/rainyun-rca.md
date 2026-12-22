@@ -26,11 +26,11 @@ git tag v1.0.0 && git push origin v1.0.0
 `.github/workflows/image.yml` 会把它推到：
 
 ```
-ghcr.io/<你的用户名>/torch-announce:latest
-ghcr.io/<你的用户名>/torch-announce:v1.0.0
+ghcr.io/mpeapple/torch-announce:latest
+ghcr.io/mpeapple/torch-announce:v1.0.0
 ```
 
-推完去 GitHub 仓库的 Packages 页面把可见性设成 Public，否则雨云拉不到。想用国内加速，可以在雨云侧把镜像地址改成 `m.daocloud.io/ghcr.io/<用户名>/torch-announce:v1.0.0`（官方模板就是这么代理 Docker Hub 的）。
+推完去 GitHub 仓库的 Packages 页面把可见性设成 Public，否则雨云拉不到。想用国内加速，可以在雨云侧把镜像地址改成 `m.daocloud.io/ghcr.io/mpeapple/torch-announce:v1.0.0`（官方模板就是这么代理 Docker Hub 的）。
 
 ## 二、模板版本怎么填
 
@@ -39,7 +39,7 @@ ghcr.io/<你的用户名>/torch-announce:v1.0.0
 | 字段 | 填什么 | 说明 |
 |---|---|---|
 | 版本号 | `1.0.0` | 就是镜像的 tag |
-| 镜像 | `ghcr.io/<用户名>/torch-announce:v1.0.0` | 必须是公开可拉 |
+| 镜像 | `ghcr.io/mpeapple/torch-announce:v1.0.0` | 必须是公开可拉 |
 | 最小 CPU | `500` 毫核 | 平台允许的最小值，够用 |
 | 最小内存 | `256` MB | 它实际只吃十几 MB，余量是给 HTTP 缓冲的 |
 | 运行命令 Command | 留空 | 用镜像自带的 ENTRYPOINT，别覆盖 |

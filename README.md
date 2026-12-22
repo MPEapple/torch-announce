@@ -2,7 +2,7 @@
 
 给桌面端 / 移动端客户端用的极简公告系统。单二进制、零数据库、公告带签名。
 
-为 [TorchLauncher](https://github.com/57678989/TorchLauncher) 写的，但不绑定它：任何需要「给已发布的客户端推送通知」的项目都能直接用。
+为 [TorchLauncher](https://github.com/MPEapple/TorchLauncher) 写的，但不绑定它：任何需要「给已发布的客户端推送通知」的项目都能直接用。
 
 ## 它解决什么问题
 

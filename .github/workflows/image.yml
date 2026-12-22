@@ -27,5 +27,5 @@ jobs:
           context: .
           push: true
           tags: |
-            ghcr.io/${{ github.repository }}:latest
-            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+            ghcr.io/mpeapple/torch-announce:latest
+            ghcr.io/mpeapple/torch-announce:${{ github.ref_name }}
