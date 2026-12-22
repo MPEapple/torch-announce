@@ -42,9 +42,11 @@ docker run -d --name announce -p 8080:8080 \
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `ADDR` | `:8080` | 监听地址 |
-| `DATA_DIR` | `data` | 数据目录：公告 JSON、签名私钥、上传的图片 |
+| `DATA_DIR` | `data` | 数据目录：公告 JSON、签名私钥、上传的图片与附件 |
 | `BASE_URL` | 空 | 站点对外地址。设了之后上传接口返回绝对 URL，客户端不用自己拼 |
 | `TORCH_ANNOUNCE_TOKEN` | 自动生成 | 管理接口令牌 |
+| `MAX_FILE_MB` | `100` | 单个附件大小上限。按你的磁盘和带宽调 |
+| `MAX_STORE_MB` | `2048` | 附件仓库总容量上限，超了返回 507 |
 
 ## 数据
 
@@ -53,10 +55,11 @@ data/
 ├── announcements.json   # 公告本体，人工可读，可直接改（改完重启）
 ├── signing.key          # ECDSA 私钥（PEM）。换机部署要一起搬走
 ├── admin-token          # 管理令牌
-└── media/               # 上传的图片 / GIF，文件名是内容哈希
+├── media/               # 上传的图片 / GIF，文件名是内容哈希
+└── files/<哈希前16位>/   # 附件，按内容哈希分目录，目录里保留原始文件名
 ```
 
-只有这三个文件，备份直接 `tar` 走。**`signing.key` 丢了等于所有客户端都验签失败**，必须一起备份。
+只有这几个文件，备份直接 `tar` 走。**`signing.key` 丢了等于所有客户端都验签失败**，必须一起备份。
 
 ## HTTP 接口
 
@@ -68,6 +71,7 @@ data/
 | GET | `/v1/pubkey` | `{alg, key}`，公钥是 base64 的 X.509 SubjectPublicKeyInfo |
 | GET | `/v1/posts/{id}` | 服务端渲染好的整页 HTML，给 WebView 用 |
 | GET | `/media/{name}` | 上传的图片，响应头带一年 `immutable` |
+| GET | `/files/{hash}/{name}` | 附件下载。**一律 `attachment` + `octet-stream`**，浏览器不会打开它 |
 | GET | `/healthz` | 存活探针 |
 
 管理用（`Authorization: Bearer <token>`）：
@@ -80,7 +84,8 @@ data/
 | PUT | `/admin/api/announcements/{id}` | 整体覆盖 |
 | DELETE | `/admin/api/announcements/{id}` | 删除 |
 | POST | `/admin/api/preview` | `{body, format}` → HTML 片段，供管理页预览 |
-| POST | `/admin/api/media` | multipart `file`，≤10 MB，只收 PNG/JPEG/GIF/WebP |
+| POST | `/admin/api/media` | multipart `file`，≤10 MB，只收 PNG/JPEG/GIF/WebP（正文里显示的图） |
+| POST | `/admin/api/files` | multipart `file`，**任意格式**，≤`MAX_FILE_MB`（附件下载） |
 
 ### feed 的响应
 
@@ -98,6 +103,7 @@ payload 解析后：
 ```json
 {"v":1,"items":[{"id":"…","title":"…","body":"…","format":"markdown","level":"warning",
   "pinned":false,"dismissible":true,"media":[{"url":"https://…/a.png","kind":"png"}],
+  "attachments":[{"name":"整合包.zip","url":"https://…/files/ab12…/整合包.zip","size":52428800,"sha256":"…"}],
   "doc_url":"…","doc_title":"…","updated_at":"2026-12-22T07:20:09Z"}]}
 ```
 
@@ -112,6 +118,9 @@ payload 解析后：
   "published": true,
   "dismissible": true,
   "media": [{"url": "https://…/a.png", "kind": "png", "alt": "截图"}],
+  "attachments": [
+    {"name": "启动参数.zip", "url": "https://…/files/9f3c…/启动参数.zip", "size": 20480, "sha256": "9f3c…"}
+  ],
   "doc_url": "https://example.com/changelog",
   "doc_title": "完整更新日志",
   "targets": {"launcher_min": "1.5.0", "launcher_max": "1.5.9", "mc": ["1.20.1"], "channel": ["stable"]},
@@ -123,14 +132,36 @@ payload 解析后：
 - `level`：`info` / `warning` / `critical`，前两个由客户端自己决定样式，`critical` 建议做成不可忽略的弹窗
 - `targets` 全空表示所有人可见；**客户端没带某个维度时，限定了该维度的公告不会推给它**（宁可漏发，不要把新版本提示塞给老版本）
 - `media` 会出现在 feed 里，也自动渲染在 HTML 页面底部；Markdown 正文里插图时建议同时写进 `media`，这样不支持 Markdown 的老客户端也能显示
+- `attachments` 是**任意格式的附件**，服务端原样存、原样给，不做转码也不做内容检查。客户端一般渲染成一行「文件名 + 大小 + 下载」；正文里要引用某个附件时，直接在 Markdown 里写 `[文件名](附件 url)`，两种入口指向同一个地址
+- 附件 URL 里带原始文件名（已做安全化），下载时 `Content-Disposition` 会把名字还原，用户存下来还是 `启动参数.zip` 而不是一串哈希
 
 ## 安全边界
 
 - Markdown 渲染走 goldmark 默认配置，原始 HTML 被转义，写 `<script>` 也不会执行
-- 上传只认魔数，扩展名由服务端决定；SVG 明确拒收（可携带脚本）
-- 媒体文件按内容哈希命名，同样内容不会存两份
+- 图片上传只认魔数，扩展名由服务端决定；SVG 明确拒收（可携带脚本）
+- **附件不做格式限制**，所以下载响应强制 `Content-Disposition: attachment` + `application/octet-stream` + `nosniff`：用户传一个 `.html` 上来，也不会在我们的域名下被当成网页执行
+- 文件名统一过一遍安全化（去路径、去控制字符、限长保扩展名），`../` 这类名字落不了盘
+- 媒体和附件都按内容哈希命名，同样内容不会存两份
 - 管理接口用 Bearer 令牌，比较时是等长逐字节，不提前返回
 - TLS 不在这里做：部署在反向代理 / 云应用网关后面，让它终止 HTTPS
+
+## 附件
+
+图片和附件的区别只有一个：图片要在公告里**显示**，附件是给人**下载**的。所以是两个接口、两套限制。
+
+| | 图片 `/admin/api/media` | 附件 `/admin/api/files` |
+|---|---|---|
+| 格式 | PNG/JPEG/GIF/WebP | 任意 |
+| 判定 | 读魔数，不信扩展名 | 不判定 |
+| 大小 | 10 MB | `MAX_FILE_MB`，默认 100 MB |
+| 落地 | `media/<sha16>.<ext>` | `files/<sha16>/<原文件名>` |
+| 响应 | `image/*`，可内联、一年缓存 | `octet-stream` + `attachment`，一年缓存 |
+
+上传是流式的：边写临时文件边算 SHA-256，不把整个文件读进内存，所以 100 MB 的包在 256 MB 容器的云应用上也能收。写完才发现超限就删掉临时文件，不会占着空间。
+
+容量用 `MAX_STORE_MB` 卡住。每次上传前扫一遍 `files/` 求和——附件是几十个的量级，不值得为此维护计数文件，也不会因为计数漂移导致配额失效。**配额算的是已落地文件，不含这次的临时文件**，否则小配额下第一个文件永远传不进去。
+
+服务端只当仓库，不分析内容。要查毒、要禁 `.exe`，应该在网关或客户端做，不是在这里加一条永远追不完的白名单。
 
 ## 部署
 

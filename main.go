@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -22,12 +23,15 @@ import (
 var webFS embed.FS
 
 type Server struct {
-	store    *Store
-	signer   *Signer
-	token    string
-	baseURL  string
-	mediaDir string
-	now      func() time.Time
+	store      *Store
+	signer     *Signer
+	token      string
+	baseURL    string
+	mediaDir   string
+	filesDir   string
+	now        func() time.Time
+	maxFile    int64
+	maxStorage int64
 }
 
 func main() {
@@ -47,12 +51,15 @@ func main() {
 	}
 
 	s := &Server{
-		store:    store,
-		signer:   signer,
-		token:    token,
-		baseURL:  strings.TrimRight(strings.TrimSpace(os.Getenv("BASE_URL")), "/"),
-		mediaDir: filepath.Join(dataDir, "media"),
-		now:      time.Now,
+		store:      store,
+		signer:     signer,
+		token:      token,
+		baseURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("BASE_URL")), "/"),
+		mediaDir:   filepath.Join(dataDir, "media"),
+		filesDir:   filepath.Join(dataDir, "files"),
+		now:        time.Now,
+		maxFile:    int64(envInt("MAX_FILE_MB", 100)) << 20,
+		maxStorage: int64(envInt("MAX_STORE_MB", 2048)) << 20,
 	}
 
 	addr := envOr("ADDR", ":8080")
@@ -74,6 +81,7 @@ func (s *Server) routes() http.Handler {
 	// 返回的是 text/html，WebView 按 Content-Type 渲染，后缀没有意义。
 	mux.HandleFunc("GET /v1/posts/{id}", s.handlePostPage)
 	mux.HandleFunc("GET /media/{name}", s.handleMediaFile)
+	mux.HandleFunc("GET /files/{hash}/{name}", s.handleFileDownload)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeText(w, http.StatusOK, "ok")
 	})
@@ -84,6 +92,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("DELETE /admin/api/announcements/{id}", s.guard(s.handleDelete))
 	mux.HandleFunc("POST /admin/api/preview", s.guard(s.handlePreview))
 	mux.HandleFunc("POST /admin/api/media", s.guard(s.handleUpload))
+	mux.HandleFunc("POST /admin/api/files", s.guard(s.handleFileUpload))
 	mux.Handle("GET /admin/", adminPage())
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
@@ -224,6 +233,15 @@ func writeText(w http.ResponseWriter, code int, body string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(code)
 	_, _ = w.Write([]byte(body))
+}
+
+func envInt(key string, fallback int) int {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return fallback
 }
 
 func envOr(key, fallback string) string {

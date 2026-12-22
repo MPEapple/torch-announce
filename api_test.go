@@ -26,11 +26,14 @@ func newTestServer(t *testing.T) (*Server, http.Handler) {
 		t.Fatalf("建 signer: %v", err)
 	}
 	s := &Server{
-		store:    store,
-		signer:   signer,
-		token:    "test-token",
-		mediaDir: filepath.Join(dir, "media"),
-		now:      time.Now,
+		store:      store,
+		signer:     signer,
+		token:      "test-token",
+		mediaDir:   filepath.Join(dir, "media"),
+		filesDir:   filepath.Join(dir, "files"),
+		maxFile:    4 << 20,
+		maxStorage: 32 << 20,
+		now:        time.Now,
 	}
 	return s, s.routes()
 }

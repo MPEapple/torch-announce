@@ -36,6 +36,7 @@ data class AnnounceItem(
     val pinned: Boolean = false,
     val dismissible: Boolean = true,
     val media: List<AnnounceMedia> = emptyList(),
+    val attachments: List<AnnounceAttachment> = emptyList(),
     @SerialName("doc_url") val docUrl: String? = null,
     @SerialName("doc_title") val docTitle: String? = null,
     @SerialName("updated_at") val updatedAt: String = "",
@@ -43,6 +44,14 @@ data class AnnounceItem(
 
 @Serializable
 data class AnnounceMedia(val url: String, val alt: String? = null, val kind: String? = null)
+
+@Serializable
+data class AnnounceAttachment(
+    val name: String,
+    val url: String,
+    val size: Long = 0,
+    val sha256: String? = null,
+)
 ```
 
 ## 3. 拉取 + 验签
@@ -172,6 +181,71 @@ AndroidView(
     }
 )
 ```
+
+## 4.1 附件
+
+附件和图片是两回事：图片要显示，附件要下载。`url` 在 `BASE_URL=auto` 时是绝对地址，在空值模式下是 `/files/...` 相对路径——**客户端必须能处理两种情况**，否则换一次部署方式就断：
+
+```kotlin
+fun absolute(url: String): String =
+    if (url.startsWith("http://") || url.startsWith("https://")) url
+    else AnnounceConfig.BASE_URL.trimEnd('/') + url
+```
+
+原生列表里每个附件一行：
+
+```kotlin
+item.attachments.forEach { f ->
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Default.AttachFile, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(f.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (f.size > 0) {
+                Text(formatSize(f.size), fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        TextButton(onClick = { download(ctx, absolute(f.url), f.name) }) { Text("下载") }
+    }
+}
+```
+
+下载交给系统的 `DownloadManager`，别自己用 OkHttp 存——进度、断点、通知都是它的事：
+
+```kotlin
+fun download(ctx: Context, url: String, name: String) {
+    val req = DownloadManager.Request(Uri.parse(url))
+        .setTitle(name)
+        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+        .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+    (ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
+}
+```
+
+服务端对这个地址返回的是 `Content-Disposition: attachment` + `application/octet-stream`，所以就算不拦截、直接丢给浏览器，也只会下载不会执行。但那样用户会跳出 App，体验差一截。
+
+**走 WebView 渲染正文时**，把 `/files/` 开头的链接拦下来自己下载，其余照旧交给浏览器：
+
+```kotlin
+override fun shouldOverrideUrlLoading(v: WebView, req: WebResourceRequest): Boolean {
+    val url = req.url.toString()
+    val base = AnnounceConfig.BASE_URL.trimEnd('/')
+    if (base.isNotEmpty() && url.startsWith("$base/files/")) {
+        download(ctx, url, Uri.decode(url.substringAfterLast('/')))
+        return true
+    }
+    ctx.startActivity(Intent(Intent.ACTION_VIEW, req.url))
+    return true
+}
+```
+
+`sha256` 是可选的完整性校验。文件不大、你又想确认传输没坏，下载完算一遍比一比就行；不校验也不影响功能——服务端已经按内容哈希存了，同一个文件重复上传只会落一份。
+
+不需要在客户端做格式白名单。公告里挂什么，服务端就原样给什么，客户端只需要决定「怎么下载」，不需要决定「能不能下载」。
 
 ## 5. critical 级别怎么处理
 

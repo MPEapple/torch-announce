@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"html/template"
 	"strings"
 
@@ -51,7 +52,16 @@ var postPage = template.Must(template.New("post").Parse(`<!DOCTYPE html>
     pre, code { background: #22252b !important; }
     blockquote { border-color: #3a3f47; color: #a8adb5; }
     .media img { background: #22252b; }
-    .doc { border-color: #2c3037; background: #1c1f24; }
+    .files { display: grid; gap: 8px; margin: 6px 0 14px; }
+  a.file {
+    display: flex; align-items: center; gap: 10px; padding: 10px 13px;
+    border: 1px solid #e5e7eb; border-radius: 10px; background: #fafbfc;
+    color: #1f2328; font-size: 14px;
+  }
+  a.file .fname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  a.file .fsize { color: #6b7280; font-size: 12px; }
+  a.file .fdl { color: #0b6bcb; font-size: 12px; }
+  .doc { border-color: #2c3037; background: #1c1f24; }
     table th, table td { border-color: #2c3037; }
     hr { border-color: #2c3037; }
   }
@@ -79,6 +89,15 @@ var postPage = template.Must(template.New("post").Parse(`<!DOCTYPE html>
   hr { border: none; border-top: 1px solid #e5e7eb; margin: 18px 0; }
   .media { display: grid; gap: 8px; margin: 4px 0 14px; }
   .media img { display: block; width: 100%; background: #f2f4f7; }
+  .files { display: grid; gap: 8px; margin: 6px 0 14px; }
+  a.file {
+    display: flex; align-items: center; gap: 10px; padding: 10px 13px;
+    border: 1px solid #e5e7eb; border-radius: 10px; background: #fafbfc;
+    color: #1f2328; font-size: 14px;
+  }
+  a.file .fname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  a.file .fsize { color: #6b7280; font-size: 12px; }
+  a.file .fdl { color: #0b6bcb; font-size: 12px; }
   .doc {
     display: block; margin-top: 4px; padding: 11px 14px; border-radius: 10px;
     border: 1px solid #e5e7eb; background: #fafbfc; font-size: 14px;
@@ -95,19 +114,60 @@ var postPage = template.Must(template.New("post").Parse(`<!DOCTYPE html>
 {{range .Media}}<img src="{{.URL}}" alt="{{.Alt}}" loading="lazy">{{end}}
 </div>
 {{end}}
+{{if .Attachments}}
+<div class="files">
+{{range .Attachments}}<a class="file" href="{{.URL}}" download rel="noopener"><span class="fname">{{.Name}}</span><span class="fsize">{{.Size}}</span><span class="fdl">下载</span></a>
+{{end}}
+</div>
+{{end}}
 {{if .DocURL}}<a class="doc" href="{{.DocURL}}">{{.DocTitle}}{{if not .DocTitle}}查看文档{{end}}<span>在浏览器中打开</span></a>{{end}}
 </body>
 </html>
 `))
 
 type postView struct {
-	Title      string
-	Level      string
-	LevelLabel string
-	HTML       template.HTML
-	Media      []Media
-	DocURL     string
-	DocTitle   string
+	Title       string
+	Level       string
+	LevelLabel  string
+	HTML        template.HTML
+	Media       []Media
+	Attachments []fileView
+	DocURL      string
+	DocTitle    string
+}
+
+type fileView struct {
+	Name string
+	URL  string
+	Size string
+}
+
+func fileViews(in []Attachment) []fileView {
+	out := make([]fileView, 0, len(in))
+	for _, f := range in {
+		out = append(out, fileView{Name: f.Name, URL: f.URL, Size: humanSize(f.Size)})
+	}
+	return out
+}
+
+// humanSize 只求一眼能看懂，不追求精确。
+func humanSize(n int64) string {
+	if n <= 0 {
+		return ""
+	}
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	units := []string{"KB", "MB", "GB"}
+	value := float64(n)
+	for _, u := range units {
+		value /= unit
+		if value < unit {
+			return fmt.Sprintf("%.1f %s", value, u)
+		}
+	}
+	return fmt.Sprintf("%.1f TB", value/unit)
 }
 
 func renderPostPage(a Announcement) (string, error) {
@@ -118,13 +178,14 @@ func renderPostPage(a Announcement) (string, error) {
 	label := map[string]string{"warning": "重要", "critical": "紧急"}[a.Level]
 	var buf bytes.Buffer
 	err = postPage.Execute(&buf, postView{
-		Title:      a.Title,
-		Level:      a.Level,
-		LevelLabel: label,
-		HTML:       body,
-		Media:      a.Media,
-		DocURL:     a.DocURL,
-		DocTitle:   a.DocTitle,
+		Title:       a.Title,
+		Level:       a.Level,
+		LevelLabel:  label,
+		HTML:        body,
+		Media:       a.Media,
+		Attachments: fileViews(a.Attachments),
+		DocURL:      a.DocURL,
+		DocTitle:    a.DocTitle,
 	})
 	return buf.String(), err
 }

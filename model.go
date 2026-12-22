@@ -32,46 +32,58 @@ const (
 	FormatMarkdown = "markdown"
 )
 
-// Media 是公告里的图片 / GIF / 附件。单独列出来是为了让不支持 Markdown 的
+// Media 是公告里直接显示的图片 / GIF。单独列出来是为了让不支持 Markdown 的
 // 老客户端也能展示，不必解析正文。
 type Media struct {
 	URL  string `json:"url"`
 	Alt  string `json:"alt,omitempty"`
-	Kind string `json:"kind,omitempty"` // image | gif | file
+	Kind string `json:"kind,omitempty"` // png | jpg | gif | webp
+}
+
+// Attachment 是挂在公告上的文件，任意格式。客户端一般渲染成「下载 xxx」一行，
+// 正文里也可以用 Markdown 链接指向同一个 URL，两种方式等价。
+type Attachment struct {
+	Name   string `json:"name"`             // 原始文件名，下载时原样还原
+	URL    string `json:"url"`              // /files/<hash>/<name>
+	Size   int64  `json:"size,omitempty"`   // 字节
+	SHA256 string `json:"sha256,omitempty"` // 供客户端校验完整性
+	Mime   string `json:"mime,omitempty"`
 }
 
 // Announcement 是服务端存储的完整记录，管理端看到的就是它。
 type Announcement struct {
-	ID          string     `json:"id"`
-	Title       string     `json:"title"`
-	Body        string     `json:"body"`
-	Format      string     `json:"format,omitempty"`
-	Level       string     `json:"level"`
-	Pinned      bool       `json:"pinned"`
-	Dismissible bool       `json:"dismissible"`
-	Published   bool       `json:"published"`
-	Media       []Media    `json:"media,omitempty"`
-	DocURL      string     `json:"doc_url,omitempty"`
-	DocTitle    string     `json:"doc_title,omitempty"`
-	Targets     Target     `json:"targets"`
-	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
+	ID          string       `json:"id"`
+	Title       string       `json:"title"`
+	Body        string       `json:"body"`
+	Format      string       `json:"format,omitempty"`
+	Level       string       `json:"level"`
+	Pinned      bool         `json:"pinned"`
+	Dismissible bool         `json:"dismissible"`
+	Published   bool         `json:"published"`
+	Media       []Media      `json:"media,omitempty"`
+	Attachments []Attachment `json:"attachments,omitempty"`
+	DocURL      string       `json:"doc_url,omitempty"`
+	DocTitle    string       `json:"doc_title,omitempty"`
+	Targets     Target       `json:"targets"`
+	ExpiresAt   *time.Time   `json:"expires_at,omitempty"`
+	CreatedAt   time.Time    `json:"created_at"`
+	UpdatedAt   time.Time    `json:"updated_at"`
 }
 
 // Item 是发给客户端的投影，刻意不带目标条件、创建时间这些内部字段。
 type Item struct {
-	ID          string    `json:"id"`
-	Title       string    `json:"title"`
-	Body        string    `json:"body"`
-	Format      string    `json:"format,omitempty"`
-	Level       string    `json:"level"`
-	Pinned      bool      `json:"pinned"`
-	Dismissible bool      `json:"dismissible"`
-	Media       []Media   `json:"media,omitempty"`
-	DocURL      string    `json:"doc_url,omitempty"`
-	DocTitle    string    `json:"doc_title,omitempty"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID          string       `json:"id"`
+	Title       string       `json:"title"`
+	Body        string       `json:"body"`
+	Format      string       `json:"format,omitempty"`
+	Level       string       `json:"level"`
+	Pinned      bool         `json:"pinned"`
+	Dismissible bool         `json:"dismissible"`
+	Media       []Media      `json:"media,omitempty"`
+	Attachments []Attachment `json:"attachments,omitempty"`
+	DocURL      string       `json:"doc_url,omitempty"`
+	DocTitle    string       `json:"doc_title,omitempty"`
+	UpdatedAt   time.Time    `json:"updated_at"`
 }
 
 // Payload 是参与签名的部分，必须与客户端验签时字节一致，
@@ -103,6 +115,11 @@ func (a *Announcement) normalize() {
 		a.Media[i].URL = strings.TrimSpace(a.Media[i].URL)
 		a.Media[i].Alt = strings.TrimSpace(a.Media[i].Alt)
 		a.Media[i].Kind = strings.TrimSpace(a.Media[i].Kind)
+	}
+	for i := range a.Attachments {
+		a.Attachments[i].Name = strings.TrimSpace(a.Attachments[i].Name)
+		a.Attachments[i].URL = strings.TrimSpace(a.Attachments[i].URL)
+		a.Attachments[i].Mime = strings.TrimSpace(a.Attachments[i].Mime)
 	}
 	a.Targets.normalize()
 }
@@ -140,6 +157,17 @@ func (a *Announcement) validate() error {
 			return fmt.Errorf("第 %d 个媒体地址 %q 不合法，需要 http(s) 链接或 /media/ 路径", i+1, m.URL)
 		}
 	}
+	if len(a.Attachments) > maxAttachments {
+		return fmt.Errorf("最多挂 %d 个附件", maxAttachments)
+	}
+	for i, f := range a.Attachments {
+		if f.Name == "" {
+			return fmt.Errorf("第 %d 个附件缺少文件名", i+1)
+		}
+		if !validLink(f.URL) {
+			return fmt.Errorf("第 %d 个附件地址 %q 不合法", i+1, f.URL)
+		}
+	}
 	if a.DocURL != "" && !validLink(a.DocURL) {
 		return fmt.Errorf("文档地址 %q 不合法", a.DocURL)
 	}
@@ -174,11 +202,14 @@ func trimAll(in []string) []string {
 // maxMedia 限制单条公告的媒体数量：公告是通知，不是相册。
 const maxMedia = 9
 
+// maxAttachments 同理，一屏能放下的下载链接是有上限的。
+const maxAttachments = 12
+
 func isHTTPURL(s string) bool {
 	return strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://")
 }
 
 // validLink 允许外链，也允许本站上传后的相对路径，管理页直接插入的就是后者。
 func validLink(s string) bool {
-	return isHTTPURL(s) || strings.HasPrefix(s, "/media/")
+	return isHTTPURL(s) || strings.HasPrefix(s, "/media/") || strings.HasPrefix(s, "/files/")
 }

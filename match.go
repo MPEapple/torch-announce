@@ -169,6 +169,7 @@ func toItem(a Announcement) Item {
 		Pinned:      a.Pinned,
 		Dismissible: a.Dismissible,
 		Media:       a.Media,
+		Attachments: a.Attachments,
 		DocURL:      a.DocURL,
 		DocTitle:    a.DocTitle,
 		UpdatedAt:   a.UpdatedAt,

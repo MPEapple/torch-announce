@@ -48,6 +48,12 @@
   .empty { text-align: center; color: var(--muted); padding: 40px 0; }
   .hidden { display: none !important; }
   .err { color: var(--crit); font-size: 12px; }
+  .afile {
+    display: flex; align-items: center; gap: 10px; margin-top: 8px;
+    padding: 8px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--soft);
+  }
+  .afile .an { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+  .afile .as { color: var(--muted); font-size: 12px; }
   .thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
   .thumb { position: relative; width: 88px; height: 66px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #f2f4f7; }
   .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -132,6 +138,12 @@
           <span class="meta" id="upload-msg"></span>
         </div>
         <div class="thumbs" id="thumbs"></div>
+        <div class="bar" style="margin:10px 0 0">
+          <button type="button" id="pick-file">上传附件（任意格式）</button>
+          <input type="file" id="afile" class="hidden">
+          <span class="meta" id="afile-msg"></span>
+        </div>
+        <div id="files"></div>
         <div class="preview"><iframe id="preview" style="height:0"></iframe></div>
       </div>
 
@@ -164,7 +176,7 @@
 
 <script>
 const TOKEN_KEY = "torch-announce-token";
-const state = { items: [], editing: null, media: [] };
+const state = { items: [], editing: null, media: [], files: [] };
 
 const $ = (id) => document.getElementById(id);
 const token = () => localStorage.getItem(TOKEN_KEY) || "";
@@ -216,6 +228,7 @@ function card(a) {
   if (a.format === "markdown") head.appendChild(tag("MD", ""));
   if (a.pinned) head.appendChild(tag("置顶", ""));
   if (a.media && a.media.length) head.appendChild(tag(a.media.length + " 图", ""));
+  if (a.attachments && a.attachments.length) head.appendChild(tag(a.attachments.length + " 附件", ""));
   if (a.doc_url) head.appendChild(tag("带文档", ""));
 
   const body = el("div", "body", a.format === "markdown" ? a.body.replace(/[#*`>]/g, "").slice(0, 160) : a.body);
@@ -255,6 +268,7 @@ function describeTarget(t) {
 function openEditor(a) {
   state.editing = a || null;
   state.media = a && a.media ? a.media.slice() : [];
+  state.files = a && a.attachments ? a.attachments.slice() : [];
   $("f-title").value = a ? a.title : "";
   $("f-body").value = a ? a.body : "";
   $("f-format").value = a && a.format ? a.format : "plain";
@@ -271,7 +285,9 @@ function openEditor(a) {
   $("f-expires").value = toLocalInput(a && a.expires_at);
   $("editor-msg").textContent = "";
   $("upload-msg").textContent = "";
+  $("afile-msg").textContent = "";
   renderThumbs();
+  renderFiles();
   $("editor").showModal();
   updatePreview();
 }
@@ -289,6 +305,44 @@ function renderThumbs() {
     d.append(img, rm);
     box.appendChild(d);
   });
+}
+
+function humanSize(n) {
+  if (!n) return "";
+  if (n < 1024) return n + " B";
+  const u = ["KB", "MB", "GB"];
+  let v = n;
+  for (const x of u) { v /= 1024; if (v < 1024) return v.toFixed(1) + " " + x; }
+  return (v / 1024).toFixed(1) + " TB";
+}
+
+function renderFiles() {
+  const box = $("files");
+  box.innerHTML = "";
+  state.files.forEach((f, i) => {
+    const row = el("div", "afile");
+    row.appendChild(el("span", "an", f.name));
+    row.appendChild(el("span", "as", humanSize(f.size)));
+    const cite = el("button", null, "引用到正文");
+    cite.onclick = () => insertCitation(f);
+    const rm = el("button", null, "移除");
+    rm.onclick = () => { state.files.splice(i, 1); renderFiles(); };
+    row.append(cite, rm);
+    box.appendChild(row);
+  });
+}
+
+// 引用就是把链接插在光标处：Markdown 用链接语法，纯文本给一个能直接点的地址。
+function insertCitation(f) {
+  const ta = $("f-body");
+  const md = $("f-format").value === "markdown";
+  const snippet = md ? "[" + f.name + "](" + f.url + ")" : f.name + "：" + f.url;
+  const at = ta.selectionStart != null ? ta.selectionStart : ta.value.length;
+  ta.value = ta.value.slice(0, at) + snippet + ta.value.slice(at);
+  ta.focus();
+  const pos = at + snippet.length;
+  ta.setSelectionRange(pos, pos);
+  updatePreview();
 }
 
 function toLocalInput(iso) {
@@ -310,6 +364,7 @@ function payload() {
     dismissible: $("f-dismissible").checked,
     published: $("f-published").checked,
     media: state.media,
+    attachments: state.files,
     doc_url: $("f-docurl").value.trim(),
     doc_title: $("f-doctitle").value.trim(),
     targets: {
@@ -395,6 +450,28 @@ async function uploadFile(file) {
   }
 }
 
+async function uploadAttachment(file) {
+  const msg = $("afile-msg");
+  msg.textContent = "上传中… " + Math.max(1, Math.round(file.size / 1048576)) + " MB";
+  const form = new FormData();
+  form.append("file", file);
+  try {
+    const res = await fetch("/admin/api/files", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + token() },
+      body: form,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    state.files.push(data);
+    renderFiles();
+    msg.textContent = "已上传，点「引用到正文」可插入链接";
+    setTimeout(() => { if (msg.textContent.startsWith("已上传")) msg.textContent = ""; }, 4000);
+  } catch (e) {
+    msg.textContent = e.message;
+  }
+}
+
 $("save-token").onclick = () => {
   const v = $("token").value.trim();
   if (!v) return;
@@ -414,6 +491,12 @@ $("file").onchange = (e) => {
   if (f) uploadFile(f);
   e.target.value = "";
 };
+$("pick-file").onclick = () => $("afile").click();
+$("afile").onchange = (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (f) uploadAttachment(f);
+  e.target.value = "";
+};
 $("f-body").oninput = updatePreview;
 $("f-format").onchange = updatePreview;
 
@@ -422,7 +505,9 @@ $("f-body").addEventListener("dragover", (e) => e.preventDefault());
 $("f-body").addEventListener("drop", (e) => {
   e.preventDefault();
   const f = e.dataTransfer.files && e.dataTransfer.files[0];
-  if (f && f.type.startsWith("image/")) uploadFile(f);
+  if (!f) return;
+  if (f.type.startsWith("image/")) uploadFile(f);
+  else uploadAttachment(f);
 });
 
 if (token()) {
