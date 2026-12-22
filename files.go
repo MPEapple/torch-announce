@@ -108,7 +108,7 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusCreated, Attachment{
 		Name:   name,
-		URL:    s.fileURL(r, dir, name),
+		URL:    s.absoluteURL(r, "/files/"+dir+"/"+url.PathEscape(name)),
 		Size:   written,
 		SHA256: sum,
 		Mime:   header.Header.Get("Content-Type"),
@@ -137,22 +137,6 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", disposition(name))
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	http.ServeFile(w, r, full)
-}
-
-func (s *Server) fileURL(r *http.Request, dir, name string) string {
-	rel := "/files/" + dir + "/" + url.PathEscape(name)
-	switch s.baseURL {
-	case "auto":
-		scheme := r.Header.Get("X-Forwarded-Proto")
-		if scheme == "" {
-			scheme = "https"
-		}
-		return scheme + "://" + r.Host + rel
-	case "":
-		return rel
-	default:
-		return strings.TrimRight(s.baseURL, "/") + rel
-	}
 }
 
 // disposition 同时给 ASCII 兜底名和 RFC 5987 的 UTF-8 名，

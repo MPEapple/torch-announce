@@ -40,7 +40,8 @@ func NewStore(path string) (*Store, error) {
 	return s, nil
 }
 
-// List 返回快照，调用方拿到后随便改都不会影响存储。
+// List 返回切片副本：增删元素、改元素字段都不会影响存储。
+// 元素内部的 []Media / []Attachments 仍是共享底层数组，调用方只读。
 func (s *Store) List() []Announcement {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -136,11 +137,13 @@ func writeFile(path string, items []Announcement) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	// 固定叫 xxx.tmp 的话，两个进程同时写会往同一个文件里交错，
+	// rename 出来的 JSON 可能半新半旧。CreateTemp 让每次写互相独立。
+	f, err := os.CreateTemp(filepath.Dir(path), ".announcements-*.tmp")
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
 	if _, err = f.Write(raw); err != nil {
 		f.Close()
 		os.Remove(tmp)

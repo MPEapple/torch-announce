@@ -200,23 +200,23 @@ func TestFeedCarriesMediaAndFormat(t *testing.T) {
 	}
 }
 
-func TestMediaURLAuto(t *testing.T) {
+func TestAbsoluteURL(t *testing.T) {
 	req := httptest.NewRequest("POST", "/admin/api/media", nil)
 	req.Host = "announce.example.com"
 	req.Header.Set("X-Forwarded-Proto", "https")
 
 	s := &Server{baseURL: "auto"}
-	if got := s.mediaURL(req, "abc.png"); got != "https://announce.example.com/media/abc.png" {
+	if got := s.absoluteURL(req, "/media/abc.png"); got != "https://announce.example.com/media/abc.png" {
 		t.Errorf("auto 模式 = %q", got)
 	}
 
 	s = &Server{baseURL: ""}
-	if got := s.mediaURL(req, "abc.png"); got != "/media/abc.png" {
+	if got := s.absoluteURL(req, "/media/abc.png"); got != "/media/abc.png" {
 		t.Errorf("默认应为相对路径，实际 %q", got)
 	}
 
 	s = &Server{baseURL: "https://cdn.example.com/"}
-	if got := s.mediaURL(req, "abc.png"); got != "https://cdn.example.com/media/abc.png" {
+	if got := s.absoluteURL(req, "/media/abc.png"); got != "https://cdn.example.com/media/abc.png" {
 		t.Errorf("自定义域名 = %q", got)
 	}
 }

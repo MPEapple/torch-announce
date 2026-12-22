@@ -63,11 +63,16 @@ func main() {
 	}
 
 	addr := envOr("ADDR", ":8080")
+	// WriteTimeout 从读完请求头开始计时，把读 body 的时间也算进去。
+	// 附件默认放到 100 MB，慢速上行（1 Mbps 约 800 秒）远超 30 秒，
+	// 设 30 秒会让大文件传到一半被静默掐断，所以这里放到 10 分钟。
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           s.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		ReadTimeout:       30 * time.Minute,
+		WriteTimeout:      10 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
 	}
 	log.Printf("torch-announce 监听 %s，管理端 /admin/，公钥 %s", addr, signer.PublicKey())
 	log.Fatal(srv.ListenAndServe())
@@ -215,6 +220,24 @@ func adminPage() http.Handler {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(data)
 	})
+}
+
+// absoluteURL 把站内相对路径补成客户端能直接用的地址。三种模式：
+// 空 = 原样返回相对路径，由客户端自己拼；auto = 跟着当次请求推断
+// （云应用装完才知道分到什么域名）；其它 = 当成固定前缀。
+func (s *Server) absoluteURL(r *http.Request, rel string) string {
+	switch s.baseURL {
+	case "auto":
+		scheme := r.Header.Get("X-Forwarded-Proto")
+		if scheme == "" {
+			scheme = "https"
+		}
+		return scheme + "://" + r.Host + rel
+	case "":
+		return rel
+	default:
+		return strings.TrimRight(s.baseURL, "/") + rel
+	}
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

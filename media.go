@@ -3,7 +3,6 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -29,7 +28,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
 	file, _, err := r.FormFile("file")
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "没有收到文件，或文件超过 10 MB")
+		writeError(w, http.StatusBadRequest, "没有收到文件，或文件超过 "+humanSize(maxUploadBytes))
 		return
 	}
 	defer file.Close()
@@ -48,43 +47,49 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sum := sha256.Sum256(head)
-	name := hex.EncodeToString(sum[:8]) + ext
-	path := filepath.Join(s.mediaDir, name)
+	if err := os.MkdirAll(s.mediaDir, 0o755); err != nil {
+		writeError(w, http.StatusInternalServerError, "创建媒体目录失败")
+		return
+	}
+	tmp, err := os.CreateTemp(s.mediaDir, "upload-*")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "写入失败")
+		return
+	}
+	tmpPath := tmp.Name()
+	drop := func() {
+		tmp.Close()
+		os.Remove(tmpPath)
+	}
 
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		if err := os.MkdirAll(s.mediaDir, 0o755); err != nil {
-			writeError(w, http.StatusInternalServerError, "创建媒体目录失败")
-			return
-		}
-		// 头部已经在内存里，剩余内容边读边写临时文件，最后改名，避免半截文件被访问到。
-		tmp := path + ".tmp"
-		dst, err := os.Create(tmp)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "写入失败")
-			return
-		}
-		_, err = dst.Write(head)
-		if err == nil {
-			_, err = io.Copy(dst, file)
-		}
-		if cerr := dst.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
-			os.Remove(tmp)
-			writeError(w, http.StatusInternalServerError, "写入失败")
-			return
-		}
-		if err := os.Rename(tmp, path); err != nil {
-			os.Remove(tmp)
-			writeError(w, http.StatusInternalServerError, "写入失败")
-			return
-		}
+	// 哈希必须覆盖整张图。只算读出来的这 512 字节头，会让前 512 字节相同的
+	// 两张图撞成同一个名字，第二张直接复用第一张的地址，用户看到的是串图。
+	hasher := sha256.New()
+	dst := io.MultiWriter(tmp, hasher)
+	if _, err := dst.Write(head); err == nil {
+		_, err = io.Copy(dst, file)
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		drop()
+		writeError(w, http.StatusInternalServerError, "写入失败")
+		return
+	}
+
+	name := hex.EncodeToString(hasher.Sum(nil)[:8]) + ext
+	dest := filepath.Join(s.mediaDir, name)
+	if _, statErr := os.Stat(dest); statErr == nil {
+		os.Remove(tmpPath) // 同一张图已经在了
+	} else if err := os.Rename(tmpPath, dest); err != nil {
+		drop()
+		writeError(w, http.StatusInternalServerError, "写入失败")
+		return
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]string{
-		"url":  s.mediaURL(r, name),
+		"url":  s.absoluteURL(r, "/media/"+name),
 		"kind": strings.TrimPrefix(ext, "."),
 	})
 }
@@ -105,24 +110,6 @@ func (s *Server) handleMediaFile(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, path)
 }
 
-// mediaURL 决定返回给管理页的地址形态。
-// "auto" 是按当次请求推断——云应用装完才知道自己被分到什么域名，
-// 让用户回头再改 BASE_URL 很容易忘，直接跟着请求走最省事。
-func (s *Server) mediaURL(r *http.Request, name string) string {
-	switch s.baseURL {
-	case "auto":
-		scheme := r.Header.Get("X-Forwarded-Proto")
-		if scheme == "" {
-			scheme = "https"
-		}
-		return scheme + "://" + r.Host + "/media/" + name
-	case "":
-		return "/media/" + name
-	default:
-		return strings.TrimRight(s.baseURL, "/") + "/media/" + name
-	}
-}
-
 // 不用 http.DetectContentType：它会把 WebP 有时判成 octet-stream，
 // 这里只看魔数，行为可预期。
 func detectType(b []byte) string {
@@ -137,40 +124,4 @@ func detectType(b []byte) string {
 		return "image/webp"
 	}
 	return ""
-}
-
-// handlePreview 让管理页用同一套渲染器预览，避免"编辑器里一个样、客户端里另一个样"。
-func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Body   string `json:"body"`
-		Format string `json:"format"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxBodyBytes)).Decode(&in); err != nil {
-		writeError(w, http.StatusBadRequest, "请求体不是合法 JSON")
-		return
-	}
-	body, err := renderBody(Announcement{Body: in.Body, Format: in.Format})
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "渲染失败")
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(body))
-}
-
-// handlePostPage 给 WebView 直接用的整页 HTML，客户端不必自己渲染 Markdown。
-func (s *Server) handlePostPage(w http.ResponseWriter, r *http.Request) {
-	a, err := s.store.Get(r.PathValue("id"))
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	page, err := renderPostPage(a)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "渲染失败")
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "public, max-age=60")
-	_, _ = w.Write([]byte(page))
 }

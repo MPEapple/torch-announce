@@ -22,6 +22,7 @@ import (
 // 一路兼容到 API 1，客户端不需要额外依赖。
 type Signer struct {
 	priv *ecdsa.PrivateKey
+	pub  string // X.509 SubjectPublicKeyInfo 的 base64，构造后固定
 }
 
 // LoadOrCreateSigner 首次启动生成密钥并落盘，之后固定复用。
@@ -37,7 +38,7 @@ func LoadOrCreateSigner(path string) (*Signer, error) {
 		if err != nil {
 			return nil, fmt.Errorf("解析私钥 %s 失败: %w", path, err)
 		}
-		return &Signer{priv: key}, nil
+		return newSigner(key)
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -58,7 +59,17 @@ func LoadOrCreateSigner(path string) (*Signer, error) {
 	if err := os.WriteFile(path, pemBytes, 0o600); err != nil {
 		return nil, err
 	}
-	return &Signer{priv: key}, nil
+	return newSigner(key)
+}
+
+// newSigner 在构造时就把公钥编码好：这个值随进程不变，
+// /v1/pubkey 每次请求都重新 marshal 一遍属于白做。
+func newSigner(key *ecdsa.PrivateKey) (*Signer, error) {
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("导出公钥失败: %w", err)
+	}
+	return &Signer{priv: key, pub: base64.StdEncoding.EncodeToString(der)}, nil
 }
 
 // Sign 返回 base64 的 ASN.1 DER 签名，与 Java 的 SHA256withECDSA 输出可直接互通。
@@ -75,11 +86,7 @@ func (s *Signer) Sign(msg []byte) string {
 // PublicKey 返回 base64 编码的 X.509 SubjectPublicKeyInfo，
 // 客户端用 X509EncodedKeySpec 一行就能还原。
 func (s *Signer) PublicKey() string {
-	der, err := x509.MarshalPKIXPublicKey(&s.priv.PublicKey)
-	if err != nil {
-		panic("导出公钥失败: " + err.Error())
-	}
-	return base64.StdEncoding.EncodeToString(der)
+	return s.pub
 }
 
 func (s *Signer) Algorithm() string {

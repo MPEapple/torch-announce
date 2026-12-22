@@ -152,11 +152,72 @@ func CompareVersion(a, b string) int {
 		return 1
 	case vb.pre == "":
 		return -1
-	case va.pre < vb.pre:
-		return -1
 	default:
-		return 1
+		return comparePrerelease(va.pre, vb.pre)
 	}
+}
+
+// comparePrerelease 逐段比较预发布标签：数字段按数值，字母段按字典序，
+// 数字段整体低于字母段（语义版本就是这么定的）。
+// 直接拿字符串比会把 rc10 判成小于 rc2 —— 这是发版顺序上会真出错的地方。
+func comparePrerelease(a, b string) int {
+	pa, pb := splitPrerelease(a), splitPrerelease(b)
+	for i := 0; i < len(pa) || i < len(pb); i++ {
+		if i >= len(pa) {
+			return -1 // 段数少的更低：1.0.0-rc < 1.0.0-rc.1
+		}
+		if i >= len(pb) {
+			return 1
+		}
+		na, aIsNum := strconv.Atoi(pa[i])
+		nb, bIsNum := strconv.Atoi(pb[i])
+		switch {
+		case aIsNum == nil && bIsNum == nil:
+			if na != nb {
+				if na < nb {
+					return -1
+				}
+				return 1
+			}
+		case aIsNum == nil:
+			return -1
+		case bIsNum == nil:
+			return 1
+		default:
+			if c := strings.Compare(pa[i], pb[i]); c != 0 {
+				return c
+			}
+		}
+	}
+	return 0
+}
+
+// splitPrerelease 在分隔符和"字母/数字交界"两处切段。
+// 这样 rc2 与 rc.2 会被切成同一组 ["rc","2"]，不会因为写法不同比出两种结果。
+func splitPrerelease(s string) []string {
+	var out []string
+	var cur []rune
+	lastDigit := false
+	flush := func() {
+		if len(cur) > 0 {
+			out = append(out, string(cur))
+			cur = nil
+		}
+	}
+	for _, r := range s {
+		if r == '.' || r == '-' || r == '+' {
+			flush()
+			continue
+		}
+		isDigit := r >= '0' && r <= '9'
+		if len(cur) > 0 && isDigit != lastDigit {
+			flush()
+		}
+		cur = append(cur, r)
+		lastDigit = isDigit
+	}
+	flush()
+	return out
 }
 
 func toItem(a Announcement) Item {

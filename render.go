@@ -52,16 +52,8 @@ var postPage = template.Must(template.New("post").Parse(`<!DOCTYPE html>
     pre, code { background: #22252b !important; }
     blockquote { border-color: #3a3f47; color: #a8adb5; }
     .media img { background: #22252b; }
-    .files { display: grid; gap: 8px; margin: 6px 0 14px; }
-  a.file {
-    display: flex; align-items: center; gap: 10px; padding: 10px 13px;
-    border: 1px solid #e5e7eb; border-radius: 10px; background: #fafbfc;
-    color: #1f2328; font-size: 14px;
-  }
-  a.file .fname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  a.file .fsize { color: #6b7280; font-size: 12px; }
-  a.file .fdl { color: #0b6bcb; font-size: 12px; }
-  .doc { border-color: #2c3037; background: #1c1f24; }
+    a.file { border-color: #2c3037; background: #1c1f24; color: #e6e8eb; }
+    .doc { border-color: #2c3037; background: #1c1f24; }
     table th, table td { border-color: #2c3037; }
     hr { border-color: #2c3037; }
   }

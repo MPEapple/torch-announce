@@ -8,6 +8,12 @@ import (
 )
 
 // Level 决定客户端怎么展示：普通列表、高亮、还是覆盖式弹窗。
+// 单条公告能挂多少：公告是通知，不是相册，也不是网盘。
+const (
+	maxMedia       = 9
+	maxAttachments = 12
+)
+
 const (
 	LevelInfo     = "info"
 	LevelWarning  = "warning"
@@ -149,18 +155,35 @@ func (a *Announcement) validate() error {
 	default:
 		return fmt.Errorf("未知正文格式 %q，只能是 plain / markdown", a.Format)
 	}
-	if len(a.Media) > maxMedia {
+	if err := validateMedia(a.Media); err != nil {
+		return err
+	}
+	if err := validateAttachments(a.Attachments); err != nil {
+		return err
+	}
+	if a.DocURL != "" && !validLink(a.DocURL) {
+		return fmt.Errorf("文档地址 %q 不合法", a.DocURL)
+	}
+	return a.Targets.validate()
+}
+
+func validateMedia(media []Media) error {
+	if len(media) > maxMedia {
 		return fmt.Errorf("图片最多 %d 张", maxMedia)
 	}
-	for i, m := range a.Media {
+	for i, m := range media {
 		if !validLink(m.URL) {
 			return fmt.Errorf("第 %d 个媒体地址 %q 不合法，需要 http(s) 链接或 /media/ 路径", i+1, m.URL)
 		}
 	}
-	if len(a.Attachments) > maxAttachments {
+	return nil
+}
+
+func validateAttachments(files []Attachment) error {
+	if len(files) > maxAttachments {
 		return fmt.Errorf("最多挂 %d 个附件", maxAttachments)
 	}
-	for i, f := range a.Attachments {
+	for i, f := range files {
 		if f.Name == "" {
 			return fmt.Errorf("第 %d 个附件缺少文件名", i+1)
 		}
@@ -168,19 +191,21 @@ func (a *Announcement) validate() error {
 			return fmt.Errorf("第 %d 个附件地址 %q 不合法", i+1, f.URL)
 		}
 	}
-	if a.DocURL != "" && !validLink(a.DocURL) {
-		return fmt.Errorf("文档地址 %q 不合法", a.DocURL)
-	}
-	for _, v := range []string{a.Targets.LauncherMin, a.Targets.LauncherMax, a.Targets.LauncherEq} {
+	return nil
+}
+
+// validate 只查"条件本身说得通"，不查它能否命中任何客户端。
+func (t *Target) validate() error {
+	for _, v := range []string{t.LauncherMin, t.LauncherMax, t.LauncherEq} {
 		if v != "" && parseVersion(v) == nil {
 			return fmt.Errorf("版本号 %q 无法解析，请写成 1.4.2 这种形式", v)
 		}
 	}
-	if a.Targets.LauncherEq != "" && (a.Targets.LauncherMin != "" || a.Targets.LauncherMax != "") {
+	if t.LauncherEq != "" && (t.LauncherMin != "" || t.LauncherMax != "") {
 		return errors.New("launcher_eq 与区间条件不能同时使用")
 	}
-	if a.Targets.LauncherMin != "" && a.Targets.LauncherMax != "" &&
-		CompareVersion(a.Targets.LauncherMin, a.Targets.LauncherMax) > 0 {
+	if t.LauncherMin != "" && t.LauncherMax != "" &&
+		CompareVersion(t.LauncherMin, t.LauncherMax) > 0 {
 		return errors.New("版本区间下限大于上限")
 	}
 	return nil
@@ -198,12 +223,6 @@ func trimAll(in []string) []string {
 	}
 	return out
 }
-
-// maxMedia 限制单条公告的媒体数量：公告是通知，不是相册。
-const maxMedia = 9
-
-// maxAttachments 同理，一屏能放下的下载链接是有上限的。
-const maxAttachments = 12
 
 func isHTTPURL(s string) bool {
 	return strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://")

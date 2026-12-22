@@ -12,7 +12,7 @@ const maxBodyBytes = 1 << 20
 
 func (s *Server) handleList(w http.ResponseWriter, _ *http.Request) {
 	items := s.store.List()
-	// 管理端按创建时间倒序看，最新改的排在最前。
+	// 按更新时间倒序：刚改过的那条排最前，比按创建时间更贴近"我在改什么"。
 	sort.SliceStable(items, func(i, j int) bool {
 		return items[i].UpdatedAt.After(items[j].UpdatedAt)
 	})
@@ -40,15 +40,9 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	saved, err := s.store.Update(r.PathValue("id"), func(a *Announcement) {
-		// 整体覆盖，避免"想清空某个字段却因为省略而保留旧值"。
-		a.Title = body.Title
-		a.Body = body.Body
-		a.Level = body.Level
-		a.Pinned = body.Pinned
-		a.Dismissible = body.Dismissible
-		a.Published = body.Published
-		a.Targets = body.Targets
-		a.ExpiresAt = body.ExpiresAt
+		// 整体覆盖。逐字段赋值一旦漏掉一个，那个字段就会静默永远改不动
+		// （Format / Media / Attachments 就这样漏过一次），ID 与 CreatedAt 由 store 兜底。
+		*a = *body
 	})
 	if err != nil {
 		writeStoreError(w, err)
